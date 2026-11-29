@@ -306,9 +306,18 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(model.NeverSleep247Hotspot == true, "NeverSleep247Hotspot must default to true in model");
             }, failures);
 
+            Check("Available networks auto-refresh configuration defaults", () =>
+            {
+                var settings = new Models.AppSettingsModel();
+                Expect(settings.AutoScanEnabled == true, "AutoScanEnabled must default to true in settings");
+                Expect(settings.AutoRefreshSecureConnect == true, "AutoRefreshSecureConnect must default to true in settings");
+                var sec = new Models.SecureConnectModel();
+                Expect(sec.IsAutoRefreshEnabled == true, "IsAutoRefreshEnabled must default to true in SecureConnectModel");
+            }, failures);
+
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.6", $"Version string must be v1.7.6 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.7", $"Version string must be v1.7.7 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             string logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "WifiAnalyzerHotspot_selfcheck.log");

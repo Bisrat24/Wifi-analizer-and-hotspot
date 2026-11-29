@@ -84,13 +84,13 @@ namespace WifiAnalyzerHotspot.Services
         private static DateTime _lastHardwareScan = DateTime.MinValue;
 
         /// <summary>
-        /// Triggers hardware Wi-Fi active scan safely (throttled to at most once per 20 seconds).
+        /// Triggers hardware Wi-Fi active scan safely (throttled to at most once per 4 seconds).
         /// </summary>
         public static void TriggerHardwareScan()
         {
             try
             {
-                if ((DateTime.UtcNow - _lastHardwareScan).TotalSeconds < 20) return;
+                if ((DateTime.UtcNow - _lastHardwareScan).TotalSeconds < 4) return;
                 _lastHardwareScan = DateTime.UtcNow;
 
                 IntPtr hClient = IntPtr.Zero;

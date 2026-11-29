@@ -320,6 +320,20 @@ namespace WifiAnalyzerHotspot.Models
             set { _neverSleep247Hotspot = value; OnPropertyChanged(); }
         }
 
+        private bool _autoScanEnabled = true;
+        public bool AutoScanEnabled
+        {
+            get => _autoScanEnabled;
+            set { _autoScanEnabled = value; OnPropertyChanged(); }
+        }
+
+        private bool _autoRefreshSecureConnect = true;
+        public bool AutoRefreshSecureConnect
+        {
+            get => _autoRefreshSecureConnect;
+            set { _autoRefreshSecureConnect = value; OnPropertyChanged(); }
+        }
+
         private string _hotspotSsid = "Wifi_Hotspot";
         public string HotspotSsid
         {

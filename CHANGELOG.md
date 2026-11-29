@@ -14,6 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.7.7] - 2026-11-29
+
+### Added
+- **Real-Time Available Networks Auto-Refresh Engine:** Implemented continuous background checking and auto-refresh for all visible Wi-Fi networks across both the primary application window and the companion mini-window:
+  - **Smooth In-Place Reconciliation:** Replaced collection resets with reference-preserving in-place reconciliation in `SecureConnect.AvailableNetworks`, updating live signal strength, channel, band, and security states without UI flickering, focus disruptions, or scroll-position jumping.
+  - **Synchronized Airwave Polling (4s Cadence):** Aligned the scanning timer to a consistent 4-second cadence across the Wi-Fi Spectrum Analyzer and Secure Connect tabs, automatically propagating fresh scan results into available networks.
+  - **Fast Hardware Probe Refresh (`WlanScan`):** Lowered hardware scan throttling from 20 seconds to 4 seconds, actively triggering 802.11 probe frames on Wi-Fi interfaces so newly powered-on access points and mobile hotspots appear within seconds.
+  - **Dedicated Auto-Refresh Controls & Telemetry:** Added `Auto (4s)` / `Auto-Refresh` toggles and real-time status indicators ("Updated: HH:mm:ss") in the Secure Connect tab and Mini-Window toolbar.
+  - **Persistent Settings:** Added `AutoScanEnabled` and `AutoRefreshSecureConnect` persistence to `AppSettingsModel.cs`.
+- **Automated Self-Check Verification:** Added regression test assertions for auto-refresh defaults and `v1.7.7` version consistency.
+
+### Changed
+- Promoted project release to `v1.7.7` across window title bars (`WiFi Analyzer & Hotspot Pro (v1.7.7)`), companion mini-window (`Secure Connect — AnyConnect Wi-Fi Manager (v1.7.7)`), sidebar branding badges, application manifest, assembly metadata, and self-check test suite.
+
+---
+
 ## [v1.7.6] - 2026-11-28
 
 ### Added

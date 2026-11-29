@@ -1,6 +1,17 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.7.6)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.7.7)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.7.7: Real-Time Available Networks Auto-Refresh Engine
+
+- **Real-Time Available Networks Auto-Refresh Engine:** Continuously checks and refreshes all surrounding Wi-Fi networks in real time:
+  - **Smooth In-Place Reconciliation:** Networks update live in both the main window and Secure Connect companion mini-window without resetting scroll position, interrupting password entry, or flickering.
+  - **Active 4-Second Airwave Probing (`WlanScan`):** Regularly triggers native WLAN 802.11 probe frames so new access points, guest networks, and mobile hotspots appear immediately.
+  - **Auto-Refresh Controls & Live Telemetry:** Features toggleable `Auto (4s)` checkboxes and live `Updated: HH:mm:ss` timestamps directly on the network toolbars.
+  - **Cross-Tab Cadence Optimization:** Keeps the 4-second refresh active when on Analyzer or Secure Connect tabs and whenever the companion mini-window is open.
+- **Version Alignment & Automated Self-Check:** Window title bars and headers display `(v1.7.7)` upon opening with complete startup self-check assertion coverage.
 
 ---
 

@@ -176,6 +176,34 @@ namespace WifiAnalyzerHotspot.Models
 
         public string PinButtonText => _isTopmost ? "Unpin" : "Pin";
 
+        private bool _isAutoRefreshEnabled = true;
+        public bool IsAutoRefreshEnabled
+        {
+            get => _isAutoRefreshEnabled;
+            set
+            {
+                _isAutoRefreshEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(AutoRefreshToggleText));
+            }
+        }
+
+        public string AutoRefreshToggleText => _isAutoRefreshEnabled ? "Auto-Refresh ON (4s)" : "Auto-Refresh OFF";
+
+        private string _autoRefreshStatusText = "Auto-checking active (every 4s)";
+        public string AutoRefreshStatusText
+        {
+            get => _autoRefreshStatusText;
+            set { _autoRefreshStatusText = value; OnPropertyChanged(); }
+        }
+
+        private string _lastRefreshedTimeText = "";
+        public string LastRefreshedTimeText
+        {
+            get => _lastRefreshedTimeText;
+            set { _lastRefreshedTimeText = value; OnPropertyChanged(); }
+        }
+
         public ObservableCollection<WifiNetwork> AvailableNetworks { get; } = new();
         public ObservableCollection<SavedWifiProfile> SavedProfiles { get; } = new();
 

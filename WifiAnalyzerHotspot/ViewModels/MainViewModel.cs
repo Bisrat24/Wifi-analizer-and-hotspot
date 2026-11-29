@@ -83,7 +83,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.7.6";
+        public const string AppVersionString = "v1.7.7";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -240,6 +240,11 @@ namespace WifiAnalyzerHotspot.ViewModels
             {
                 _autoScanEnabled = value;
                 OnPropertyChanged();
+                if (_settings != null)
+                {
+                    _settings.AutoScanEnabled = value;
+                    _settingsService.SaveSettings(_settings);
+                }
                 if (_autoScanEnabled) _scanTimer.Start();
                 else _scanTimer.Stop();
             }
@@ -573,6 +578,16 @@ namespace WifiAnalyzerHotspot.ViewModels
                 App.AcquireSystemWakeLock();
             }
             Hotspot.TimelineEvents = _timelineService.Events;
+            _autoScanEnabled = _settings.AutoScanEnabled;
+            SecureConnect.IsAutoRefreshEnabled = _settings.AutoRefreshSecureConnect;
+            SecureConnect.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(SecureConnect.IsAutoRefreshEnabled))
+                {
+                    _settings.AutoRefreshSecureConnect = SecureConnect.IsAutoRefreshEnabled;
+                    _settingsService.SaveSettings(_settings);
+                }
+            };
             Hotspot.IsGamingTuningEnabled = _settings.EnableTcpGamingTuning;
             Hotspot.IsAntiBufferbloatEnabled = _settings.EnableAntiBufferbloat;
             if (!string.IsNullOrWhiteSpace(_settings.BufferbloatLineSpeed))
@@ -1058,21 +1073,28 @@ namespace WifiAnalyzerHotspot.ViewModels
                 CurrentTab = param?.ToString() ?? "Analyzer";
                 if (CurrentTab == "Analyzer" || CurrentTab == "SecureConnect")
                 {
-                    if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(5);
+                    if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
                     if (CurrentTab == "Analyzer")
                     {
                         _ = PerformScanAsync();
                     }
                     else
                     {
-                        _ = RefreshSecureConnectNetworksAsync();
+                        _ = RefreshSecureConnectNetworksAsync(forceNative: true);
                     }
                 }
                 else
                 {
-                    // When on Hotspot, Stabilizer, or SpeedTest tab, reduce Wi-Fi channel scan cadence to 25s
-                    // to eliminate continuous netsh process spawns and disk I/O thrashing on HDDs
-                    if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(25);
+                    if (_miniWindow != null)
+                    {
+                        if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
+                    }
+                    else
+                    {
+                        // When on Hotspot, Stabilizer, or SpeedTest tab, reduce Wi-Fi channel scan cadence to 25s
+                        // to eliminate continuous netsh process spawns and disk I/O thrashing on HDDs
+                        if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(25);
+                    }
                 }
             });
             SetBandCommand = new RelayCommand(param => SelectedBand = param?.ToString() ?? "2.4 GHz");
@@ -1677,8 +1699,8 @@ namespace WifiAnalyzerHotspot.ViewModels
             NetworkChange.NetworkAddressChanged += _networkAddressChangedHandler;
             NetworkChange.NetworkAvailabilityChanged += _networkAvailabilityChangedHandler;
 
-            // Wi-Fi scanner timer: runs every 5 seconds on UI Dispatcher
-            _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            // Wi-Fi scanner timer: runs every 4 seconds on UI Dispatcher
+            _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
             _scanTimer.Tick += async (s, e) => await PerformScanAsync();
 
             // Settings auto-save debounce timer: flushes pending keystroke edits to disk after 500ms of inactivity
@@ -2331,6 +2353,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                 MergeNetworks(scanResults);
                 ApplyFilter();
                 UpdateSecureConnectStatus(connInfo, scanResults);
+                if (SecureConnect.IsAutoRefreshEnabled)
+                {
+                    SyncSecureConnectAvailableNetworks(scanResults);
+                }
 
                 Ratings24G.Clear();
                 foreach (var r in ratings24) Ratings24G.Add(r);
@@ -3143,8 +3169,8 @@ namespace WifiAnalyzerHotspot.ViewModels
                 _miniWindow.Activate();
             });
 
-            // Populate the list from the already-scanned analyzer cache without blocking the window.
-            _ = RefreshSecureConnectNetworksAsync();
+            if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
+            _ = RefreshSecureConnectNetworksAsync(forceNative: true);
         }
 
         public async Task RefreshSecureConnectProfilesAsync()
@@ -3204,52 +3230,73 @@ namespace WifiAnalyzerHotspot.ViewModels
             catch { }
         }
 
+        public void SyncSecureConnectAvailableNetworks(List<WifiNetwork> source)
+        {
+            try
+            {
+                if (source == null || source.Count == 0) return;
+
+                var deduped = DedupeNetworksByName(source);
+                var savedNames = new HashSet<string>(SecureConnect.SavedProfiles.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                foreach (var net in deduped)
+                {
+                    net.IsSaved = savedNames.Contains(net.Ssid);
+
+                    // Analyzer channel data is authoritative for band (PHY values alone are ambiguous).
+                    var scanned = Networks.FirstOrDefault(s => s.Ssid.Equals(net.Ssid, StringComparison.OrdinalIgnoreCase) && s.Channel > 0);
+                    if (scanned != null)
+                    {
+                        net.Channel = scanned.Channel;
+                        net.FrequencyMHz = scanned.FrequencyMHz;
+                        net.Band = net.Channel > 14 ? "5 GHz" : "2.4 GHz";
+                    }
+
+                    // Native scan results have empty BSSIDs, so mark the connected one by SSID.
+                    if (ConnectedInterface != null &&
+                        !string.IsNullOrWhiteSpace(ConnectedInterface.Ssid) &&
+                        net.Ssid.Equals(ConnectedInterface.Ssid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        net.IsConnected = true;
+                        net.SignalPercent = ConnectedInterface.Signal > 0 ? ConnectedInterface.Signal : net.SignalPercent;
+                    }
+                }
+
+                Dispatch(() =>
+                {
+                    _rawSecureConnectNetworks = deduped;
+                    FilterSecureConnectNetworks();
+                });
+            }
+            catch { }
+        }
+
         public async Task RefreshSecureConnectNetworksAsync(bool forceNative = false)
         {
             try
             {
-                // The analyzer already scans every 5s; reuse it so the panel populates instantly.
+                SecureConnect.IsScanning = true;
+                if (forceNative)
+                {
+                    WifiScannerService.TriggerHardwareScan();
+                }
+
+                // The analyzer already scans every 4s; reuse it so the panel populates instantly.
                 List<WifiNetwork> source = !forceNative && Networks.Count > 0
                     ? Networks.ToList()
                     : await Task.Run(() => NativeWlanService.GetAvailableNetworks());
                 if (source.Count == 0)
                     source = await Task.Run(() => _scannerService.ScanNetworksAsync());
 
-                var deduped = DedupeNetworksByName(source);
-
-                var savedNames = new HashSet<string>(SecureConnect.SavedProfiles.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-                foreach (var net in deduped) net.IsSaved = savedNames.Contains(net.Ssid);
-
-                Dispatch(() =>
-                {
-                    _rawSecureConnectNetworks = deduped;
-                    foreach (var n in deduped)
-                    {
-                        // Analyzer channel data is authoritative for band (PHY values alone are ambiguous).
-                        var scanned = Networks.FirstOrDefault(s => s.Ssid.Equals(n.Ssid, StringComparison.OrdinalIgnoreCase) && s.Channel > 0);
-                        if (scanned != null)
-                        {
-                            n.Channel = scanned.Channel;
-                            n.FrequencyMHz = scanned.FrequencyMHz;
-                            n.Band = n.Channel > 14 ? "5 GHz" : "2.4 GHz";
-                        }
-
-                        // Native scan results have empty BSSIDs, so mark the connected one by SSID.
-                        if (ConnectedInterface != null &&
-                            !string.IsNullOrWhiteSpace(ConnectedInterface.Ssid) &&
-                            n.Ssid.Equals(ConnectedInterface.Ssid, StringComparison.OrdinalIgnoreCase))
-                        {
-                            n.IsConnected = true;
-                            n.SignalPercent = ConnectedInterface.Signal > 0 ? ConnectedInterface.Signal : n.SignalPercent;
-                        }
-                    }
-                    FilterSecureConnectNetworks();
-                });
+                SyncSecureConnectAvailableNetworks(source);
                 await RefreshSecureConnectProfilesAsync();
             }
             catch (Exception ex)
             {
                 Dispatch(() => SecureConnect.StatusMessage = $"Scan error: {ex.Message}");
+            }
+            finally
+            {
+                SecureConnect.IsScanning = false;
             }
         }
 
@@ -3270,15 +3317,64 @@ namespace WifiAnalyzerHotspot.ViewModels
                 : _rawSecureConnectNetworks.Where(n => n.Ssid.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                                                        n.Bssid.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
 
-            SecureConnect.AvailableNetworks.Clear();
             var sorted = filtered.OrderByDescending(n => n.IsConnected)
                                  .ThenByDescending(n => n.IsSaved)
-                                 .ThenByDescending(n => n.SignalPercent);
+                                 .ThenByDescending(n => n.SignalPercent)
+                                 .ToList();
 
-            foreach (var n in sorted)
+            // In-place smooth reconciliation to eliminate UI selection loss and scroll jumping during auto-refresh
+            var existingBySsid = SecureConnect.AvailableNetworks
+                .GroupBy(n => n.Ssid.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < sorted.Count; i++)
             {
-                SecureConnect.AvailableNetworks.Add(n);
+                var net = sorted[i];
+                string key = net.Ssid.Trim();
+                if (!seen.Add(key)) continue;
+
+                if (existingBySsid.TryGetValue(key, out var existing))
+                {
+                    existing.CopyLiveValuesFrom(net);
+                    existing.IsSaved = net.IsSaved;
+                }
+                else
+                {
+                    SecureConnect.AvailableNetworks.Insert(Math.Min(i, SecureConnect.AvailableNetworks.Count), net);
+                }
             }
+
+            for (int i = SecureConnect.AvailableNetworks.Count - 1; i >= 0; i--)
+            {
+                if (!seen.Contains(SecureConnect.AvailableNetworks[i].Ssid.Trim()))
+                {
+                    SecureConnect.AvailableNetworks.RemoveAt(i);
+                }
+            }
+
+            // Reorder if needed to match sorted rank with minimal moves
+            for (int i = 0; i < sorted.Count && i < SecureConnect.AvailableNetworks.Count; i++)
+            {
+                string expectedKey = sorted[i].Ssid.Trim();
+                int currentIndex = -1;
+                for (int j = i; j < SecureConnect.AvailableNetworks.Count; j++)
+                {
+                    if (string.Equals(SecureConnect.AvailableNetworks[j].Ssid.Trim(), expectedKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        currentIndex = j;
+                        break;
+                    }
+                }
+                if (currentIndex >= 0 && currentIndex != i)
+                {
+                    SecureConnect.AvailableNetworks.Move(currentIndex, i);
+                }
+            }
+
+            SecureConnect.LastRefreshedTimeText = $"Updated: {DateTime.Now:HH:mm:ss}";
+            SecureConnect.AutoRefreshStatusText = $"Auto-checking: {SecureConnect.AvailableNetworks.Count} available network(s) active";
         }
 
         private async Task ConnectToNetworkAsync(WifiNetwork net)
