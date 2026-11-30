@@ -204,6 +204,103 @@ namespace WifiAnalyzerHotspot.Models
             set { _lastRefreshedTimeText = value; OnPropertyChanged(); }
         }
 
+        private bool _isSmartAutoRoamingEnabled = false;
+        public bool IsSmartAutoRoamingEnabled
+        {
+            get => _isSmartAutoRoamingEnabled;
+            set
+            {
+                _isSmartAutoRoamingEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(AutoRoamingToggleText));
+            }
+        }
+
+        public string AutoRoamingToggleText => _isSmartAutoRoamingEnabled ? "Smart Roaming ON" : "Smart Roaming OFF";
+
+        private int _roamingSignalThreshold = 35;
+        public int RoamingSignalThreshold
+        {
+            get => _roamingSignalThreshold;
+            set
+            {
+                _roamingSignalThreshold = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(RoamingThresholdText));
+            }
+        }
+
+        public string RoamingThresholdText => $"{_roamingSignalThreshold}% Signal";
+
+        public ObservableCollection<string> RoamingSignalThresholdOptions { get; } = new()
+        {
+            "25% Signal (Aggressive: Low Drop Tolerance)",
+            "35% Signal (Balanced • Recommended)",
+            "50% Signal (Eager: Switch Early)"
+        };
+
+        private string _roamingSignalThresholdChoice = "35% Signal (Balanced • Recommended)";
+        public string RoamingSignalThresholdChoice
+        {
+            get => _roamingSignalThresholdChoice;
+            set
+            {
+                _roamingSignalThresholdChoice = value;
+                OnPropertyChanged();
+                if (value != null)
+                {
+                    if (value.Contains("25%")) RoamingSignalThreshold = 25;
+                    else if (value.Contains("50%")) RoamingSignalThreshold = 50;
+                    else RoamingSignalThreshold = 35;
+                }
+            }
+        }
+
+        private int _roamingHysteresisDelta = 20;
+        public int RoamingHysteresisDelta
+        {
+            get => _roamingHysteresisDelta;
+            set
+            {
+                _roamingHysteresisDelta = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(RoamingDeltaText));
+            }
+        }
+
+        public string RoamingDeltaText => $"+{_roamingHysteresisDelta}% Boost Required";
+
+        public ObservableCollection<string> RoamingHysteresisDeltaOptions { get; } = new()
+        {
+            "+15% Signal Boost Required",
+            "+20% Signal Boost Required (Recommended)",
+            "+30% Signal Boost Required (Anti-Flap Conservative)"
+        };
+
+        private string _roamingHysteresisDeltaChoice = "+20% Signal Boost Required (Recommended)";
+        public string RoamingHysteresisDeltaChoice
+        {
+            get => _roamingHysteresisDeltaChoice;
+            set
+            {
+                _roamingHysteresisDeltaChoice = value;
+                OnPropertyChanged();
+                if (value != null)
+                {
+                    if (value.Contains("15%")) RoamingHysteresisDelta = 15;
+                    else if (value.Contains("30%")) RoamingHysteresisDelta = 30;
+                    else RoamingHysteresisDelta = 20;
+                }
+            }
+        }
+
+        private string _roamingStatusText = "Smart Roaming: Ready";
+        public string RoamingStatusText
+        {
+            get => _roamingStatusText;
+            set { _roamingStatusText = value; OnPropertyChanged(); }
+        }
+
         public ObservableCollection<WifiNetwork> AvailableNetworks { get; } = new();
         public ObservableCollection<SavedWifiProfile> SavedProfiles { get; } = new();
 

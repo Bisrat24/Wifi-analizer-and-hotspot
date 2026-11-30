@@ -83,7 +83,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.7.7";
+        public const string AppVersionString = "v1.7.8";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -245,8 +245,121 @@ namespace WifiAnalyzerHotspot.ViewModels
                     _settings.AutoScanEnabled = value;
                     _settingsService.SaveSettings(_settings);
                 }
-                if (_autoScanEnabled) _scanTimer.Start();
-                else _scanTimer.Stop();
+                UpdateScanTimerInterval();
+            }
+        }
+
+        public ObservableCollection<string> ScanCadenceOptions { get; } = new()
+        {
+            "2s (Ultra-Fast)",
+            "4s (Balanced • Recommended)",
+            "10s (Power-Saver)",
+            "Manual Only"
+        };
+
+        private string _selectedScanCadenceChoice = "4s (Balanced • Recommended)";
+        public string SelectedScanCadenceChoice
+        {
+            get => _selectedScanCadenceChoice;
+            set
+            {
+                if (_selectedScanCadenceChoice != value)
+                {
+                    _selectedScanCadenceChoice = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(ScanCadenceStatusText));
+                    ApplyScanCadenceChoice(value);
+                }
+            }
+        }
+
+        private bool _isBatterySaverFallbackActive;
+        public bool IsBatterySaverFallbackActive
+        {
+            get => _isBatterySaverFallbackActive;
+            set
+            {
+                if (_isBatterySaverFallbackActive != value)
+                {
+                    _isBatterySaverFallbackActive = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(ScanCadenceStatusText));
+                }
+            }
+        }
+
+        public string ScanCadenceStatusText
+        {
+            get
+            {
+                if (IsBatterySaverFallbackActive)
+                    return "⚡ Battery < 25%: Auto scan throttled to 10s to conserve power";
+                return $"Cadence: {_selectedScanCadenceChoice}";
+            }
+        }
+
+        public void ApplyScanCadenceChoice(string choice)
+        {
+            int seconds = choice switch
+            {
+                "2s (Ultra-Fast)" => 2,
+                "10s (Power-Saver)" => 10,
+                "Manual Only" => 0,
+                _ => 4
+            };
+            if (_settings != null)
+            {
+                _settings.ScanCadenceSeconds = seconds;
+                _settingsService.SaveSettings(_settings);
+            }
+            UpdateScanTimerInterval();
+        }
+
+        public void UpdateScanTimerInterval()
+        {
+            if (_scanTimer == null) return;
+
+            int baseSeconds = _settings?.ScanCadenceSeconds ?? 4;
+            if (baseSeconds <= 0)
+            {
+                _scanTimer.Stop();
+                IsBatterySaverFallbackActive = false;
+                return;
+            }
+
+            bool isThrottled = false;
+            if (_settings?.BatterySaverFallbackEnabled ?? true)
+            {
+                if (NativeWlanService.CheckBatteryPowerSaver(out _))
+                {
+                    if (baseSeconds < 10)
+                    {
+                        baseSeconds = 10;
+                        isThrottled = true;
+                    }
+                }
+            }
+            IsBatterySaverFallbackActive = isThrottled;
+
+            if (_autoScanEnabled)
+            {
+                if (CurrentTab == "Analyzer" || CurrentTab == "SecureConnect" || _miniWindow != null)
+                {
+                    _scanTimer.Interval = TimeSpan.FromSeconds(baseSeconds);
+                }
+                else
+                {
+                    _scanTimer.Interval = TimeSpan.FromSeconds(Math.Max(25, baseSeconds * 2));
+                }
+
+                if (!_scanTimer.IsEnabled)
+                {
+                    _scanTimer.Start();
+                }
+            }
+            else
+            {
+                _scanTimer.Stop();
             }
         }
 
@@ -579,12 +692,50 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
             Hotspot.TimelineEvents = _timelineService.Events;
             _autoScanEnabled = _settings.AutoScanEnabled;
+            _selectedScanCadenceChoice = _settings.ScanCadenceSeconds switch
+            {
+                2 => "2s (Ultra-Fast)",
+                10 => "10s (Power-Saver)",
+                0 => "Manual Only",
+                _ => "4s (Balanced • Recommended)"
+            };
             SecureConnect.IsAutoRefreshEnabled = _settings.AutoRefreshSecureConnect;
+            SecureConnect.IsSmartAutoRoamingEnabled = _settings.EnableSmartAutoRoaming;
+            SecureConnect.RoamingSignalThreshold = _settings.AutoRoamingSignalThreshold;
+            SecureConnect.RoamingSignalThresholdChoice = SecureConnect.RoamingSignalThreshold switch
+            {
+                25 => "25% (Weak Link Only)",
+                50 => "50% (Proactive Roaming)",
+                _ => "35% (Balanced • Recommended)"
+            };
+            SecureConnect.RoamingHysteresisDelta = _settings.AutoRoamingHysteresisDelta;
+            SecureConnect.RoamingHysteresisDeltaChoice = SecureConnect.RoamingHysteresisDelta switch
+            {
+                15 => "+15% (Aggressive Handover)",
+                30 => "+30% (High Resistance to Flapping)",
+                _ => "+20% (Balanced • Recommended)"
+            };
+
             SecureConnect.PropertyChanged += (s, e) =>
             {
                 if (e.PropertyName == nameof(SecureConnect.IsAutoRefreshEnabled))
                 {
                     _settings.AutoRefreshSecureConnect = SecureConnect.IsAutoRefreshEnabled;
+                    _settingsService.SaveSettings(_settings);
+                }
+                else if (e.PropertyName == nameof(SecureConnect.IsSmartAutoRoamingEnabled))
+                {
+                    _settings.EnableSmartAutoRoaming = SecureConnect.IsSmartAutoRoamingEnabled;
+                    _settingsService.SaveSettings(_settings);
+                }
+                else if (e.PropertyName == nameof(SecureConnect.RoamingSignalThresholdChoice))
+                {
+                    _settings.AutoRoamingSignalThreshold = SecureConnect.RoamingSignalThreshold;
+                    _settingsService.SaveSettings(_settings);
+                }
+                else if (e.PropertyName == nameof(SecureConnect.RoamingHysteresisDeltaChoice))
+                {
+                    _settings.AutoRoamingHysteresisDelta = SecureConnect.RoamingHysteresisDelta;
                     _settingsService.SaveSettings(_settings);
                 }
             };
@@ -1071,30 +1222,14 @@ namespace WifiAnalyzerHotspot.ViewModels
             SetTabCommand = new RelayCommand(param =>
             {
                 CurrentTab = param?.ToString() ?? "Analyzer";
-                if (CurrentTab == "Analyzer" || CurrentTab == "SecureConnect")
+                UpdateScanTimerInterval();
+                if (CurrentTab == "Analyzer")
                 {
-                    if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
-                    if (CurrentTab == "Analyzer")
-                    {
-                        _ = PerformScanAsync();
-                    }
-                    else
-                    {
-                        _ = RefreshSecureConnectNetworksAsync(forceNative: true);
-                    }
+                    _ = PerformScanAsync();
                 }
-                else
+                else if (CurrentTab == "SecureConnect")
                 {
-                    if (_miniWindow != null)
-                    {
-                        if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
-                    }
-                    else
-                    {
-                        // When on Hotspot, Stabilizer, or SpeedTest tab, reduce Wi-Fi channel scan cadence to 25s
-                        // to eliminate continuous netsh process spawns and disk I/O thrashing on HDDs
-                        if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(25);
-                    }
+                    _ = RefreshSecureConnectNetworksAsync(forceNative: true);
                 }
             });
             SetBandCommand = new RelayCommand(param => SelectedBand = param?.ToString() ?? "2.4 GHz");
@@ -2062,7 +2197,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 await PerformScanAsync();
                 await RefreshHotspotAsync();
                 await RefreshSecureConnectProfilesAsync();
-                _scanTimer.Start();
+                UpdateScanTimerInterval();
             }, DispatcherPriority.Background);
 
             App.LogStartupMilestone("MainViewModel ctor exit");
@@ -2392,6 +2527,15 @@ namespace WifiAnalyzerHotspot.ViewModels
                         Hotspot.IsBandSteeringPolicyEnforced);
                     Hotspot.AutoSteerRecommendation = rec.Advice;
                     Hotspot.BandSteeringPolicyStatus = rec.Advice;
+                }
+
+                // Dynamic power status and timer cadence check
+                UpdateScanTimerInterval();
+
+                // Smart Auto-Roaming & Strongest-Network Handover
+                if (SecureConnect.IsSmartAutoRoamingEnabled)
+                {
+                    await CheckSmartAutoRoamingAsync();
                 }
 
                 ScanStatus = $"Last scan: {DateTime.Now:HH:mm:ss} ({Networks.Count} networks detected)";
@@ -3169,7 +3313,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 _miniWindow.Activate();
             });
 
-            if (_scanTimer != null) _scanTimer.Interval = TimeSpan.FromSeconds(4);
+            UpdateScanTimerInterval();
             _ = RefreshSecureConnectNetworksAsync(forceNative: true);
         }
 
@@ -3477,6 +3621,58 @@ namespace WifiAnalyzerHotspot.ViewModels
             SecureConnect.StatusMessage = ok ? $"✓ Profile '{profileName}' forgotten." : $"Could not remove profile '{profileName}'.";
             await RefreshSecureConnectProfilesAsync();
             await PerformScanAsync();
+        }
+
+        private DateTime _lastRoamingSwitchTime = DateTime.MinValue;
+
+        public async Task CheckSmartAutoRoamingAsync()
+        {
+            if (!SecureConnect.IsSmartAutoRoamingEnabled) return;
+            if (_isUserActionInProgress || SecureConnect.IsConnecting) return;
+
+            string currentSsid = ConnectedInterface?.Ssid ?? "";
+            if (string.IsNullOrWhiteSpace(currentSsid) || currentSsid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase))
+            {
+                SecureConnect.RoamingStatusText = "Smart Roaming: Idle (Wi-Fi disconnected)";
+                return;
+            }
+
+            int currentSignal = ConnectedInterface?.Signal ?? 0;
+            if (currentSignal <= 0 || currentSignal > SecureConnect.RoamingSignalThreshold)
+            {
+                SecureConnect.RoamingStatusText = $"Smart Roaming: Link healthy ({currentSsid} • {currentSignal}%)";
+                return;
+            }
+
+            if ((DateTime.UtcNow - _lastRoamingSwitchTime).TotalSeconds < 30)
+            {
+                int remainingCooldown = 30 - (int)(DateTime.UtcNow - _lastRoamingSwitchTime).TotalSeconds;
+                SecureConnect.RoamingStatusText = $"Smart Roaming: Handover cooldown active ({remainingCooldown}s remaining)";
+                return;
+            }
+
+            int minRequiredSignal = currentSignal + SecureConnect.RoamingHysteresisDelta;
+            var candidates = SecureConnect.SavedProfiles
+                .Where(p => p.IsAvailable &&
+                            !p.Name.Equals(currentSsid, StringComparison.OrdinalIgnoreCase) &&
+                            p.SignalPercent >= minRequiredSignal)
+                .OrderByDescending(p => p.SignalPercent)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                SecureConnect.RoamingStatusText = $"Smart Roaming: Link weak ({currentSignal}%), searching for saved network with +{SecureConnect.RoamingHysteresisDelta}% advantage...";
+                return;
+            }
+
+            var target = candidates[0];
+            _lastRoamingSwitchTime = DateTime.UtcNow;
+            SecureConnect.RoamingStatusText = $"🔄 Smart Roam: Handing over from '{currentSsid}' ({currentSignal}%) to '{target.Name}' ({target.SignalPercent}%)...";
+            _timelineService.RecordEvent("Smart Roam", currentSsid, ConnectedInterface?.Bssid ?? "-", ConnectedInterface?.Ipv4 ?? "-",
+                $"Auto-roaming to stronger saved network '{target.Name}' ({target.SignalPercent}% vs {currentSignal}%)");
+
+            await ConnectToSavedProfileAsync(target.Name);
+            SecureConnect.RoamingStatusText = $"✓ Smart Roam: Handed over to '{target.Name}' ({target.SignalPercent}%)";
         }
 
         #endregion

@@ -1,6 +1,25 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.7.7)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.7.8)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.7.8: Configurable Scan Cadence, WPA3/OWE & Smart Auto-Roaming
+
+- **Configurable Scan Cadence Presets & Battery-Aware Polling:**
+  - **Toolbar Cadence Preset Selector:** Choose between `2s (Ultra-Fast)`, `4s (Balanced • Recommended)`, `10s (Power-Saver)`, and `Manual Only` directly from the top header toolbar.
+  - **Integrated Win32 Battery Saver Fallback:** Uses `GetSystemPowerStatus` to detect when running on DC battery power with remaining charge under 25%. Automatically throttles high-frequency scanning to 10 seconds to conserve battery life and illuminates a prominent `⚡ Power-Saver` indicator badge.
+  - **Cross-Tab Cadence Scaling:** Polling intervals gracefully step down on background utility tabs to eliminate redundant netsh process spawns and disk I/O thrashing.
+- **Next-Gen Security Classification (WPA3-SAE, WPA3-Ent, OWE):**
+  - Upgraded native WLAN API authentication mapping for modern 802.11 security algorithms: `WPA3-Personal (SAE)`, `WPA3-Enterprise`, `Enhanced Open (OWE)`, and `WPA2/WPA3 Transition`.
+  - Intuitive visual security badges across Spectrum Analyzer and Secure Connect tabs: `🛡️ WPA3`, `🌐 OWE`, `🔄 WPA2/WPA3`, `🔒 WPA2`, and `🔓 Open`.
+- **Smart Auto-Roaming & Strongest-Network Handover with Threshold Preferences:**
+  - Autonomous handover engine that continuously monitors link quality and triggers rapid (<800ms) re-association to stronger saved networks when signal drops below your target.
+  - **Configurable Trigger Signal Thresholds:** `25% (Weak Link Only)`, `35% (Balanced • Recommended)`, and `50% (Proactive Roaming)`.
+  - **Configurable Hysteresis Delta Advantage:** Requires candidates to have `+15% (Aggressive)`, `+20% (Balanced)`, or `+30% (Anti-Flapping)` higher signal before roaming.
+  - **Anti-Flapping Cooldown Guard:** 30-second cooldown prevents ping-pong flapping along access point coverage boundaries.
+  - **Full Timeline & Mini-Window Feedback:** Live roaming transition updates recorded with signal differentials in both the main window and companion mini-window.
+- **Version Alignment & Automated Self-Check:** Window title bars and headers display `(v1.7.8)` upon opening with complete startup self-check assertion coverage.
 
 ---
 

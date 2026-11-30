@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.7.7)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.7.8)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="v1.7.7" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="v1.7.8" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                 </StackPanel>
                             </StackPanel>
@@ -195,7 +195,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="WiFi Analyzer &amp; Hotspot Pro v1.7.7">
+                                ToolTip="WiFi Analyzer &amp; Hotspot Pro v1.7.8">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -546,9 +546,24 @@
 
                     <!-- Top Action Controls -->
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Scan Cadence Preset Selector -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="Cadence:" Foreground="#8F9EBC" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <ComboBox ItemsSource="{Binding ScanCadenceOptions}"
+                                      SelectedItem="{Binding SelectedScanCadenceChoice}"
+                                      Width="165" Height="28" FontSize="11"
+                                      ToolTip="{Binding ScanCadenceStatusText}"/>
+                            <!-- Battery Fallback Indicator Badge -->
+                            <Border Background="#33FFB300" BorderBrush="#FFB300" BorderThickness="1" CornerRadius="4" Padding="5,2" Margin="6,0,0,0"
+                                    Visibility="{Binding IsBatterySaverFallbackActive, Converter={StaticResource BoolVisConv}}"
+                                    ToolTip="DC Battery &lt; 25%: Auto-throttled to 10s power-saver">
+                                <TextBlock Text="⚡ Power-Saver" FontSize="9" FontWeight="Bold" Foreground="#FFB300"/>
+                            </Border>
+                        </StackPanel>
+
                         <!-- Auto-Scan Toggle -->
-                        <CheckBox IsChecked="{Binding AutoScanEnabled}" Content="Auto-Scan (4s)"
-                                  Foreground="#A3B1CC" VerticalAlignment="Center" Margin="0,0,16,0" Cursor="Hand"/>
+                        <CheckBox IsChecked="{Binding AutoScanEnabled}" Content="Auto-Scan"
+                                  Foreground="#A3B1CC" VerticalAlignment="Center" Margin="0,0,14,0" Cursor="Hand"/>
 
                         <!-- Manual Scan Now Button -->
                         <Button Style="{StaticResource ModernBtn}" Command="{Binding ScanNowCommand}" Height="34">
@@ -750,7 +765,16 @@
                             <DataGridTextColumn Header="STANDARD" Binding="{Binding RadioType}" Width="130"/>
 
                             <!-- Security -->
-                            <DataGridTextColumn Header="SECURITY" Binding="{Binding Authentication}" Width="120"/>
+                            <DataGridTemplateColumn Header="SECURITY" Width="145">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SecurityIcon}" FontSize="12" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding Authentication}" FontSize="11" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
 
                             <!-- BSSID / MAC -->
                             <DataGridTextColumn Header="BSSID (MAC)" Binding="{Binding Bssid}" Width="*"/>
@@ -2969,6 +2993,65 @@
                                     <Button DockPanel.Dock="Right" Command="{Binding CancelPasswordPromptCommand}"
                                             Style="{StaticResource ModernBtn}" Height="34" Padding="14,4" Content="Cancel" Margin="0,0,10,0"/>
                                 </DockPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- SECTION 3.5: SMART AUTO-ROAMING & THRESHOLD PREFERENCE -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14" Background="#141826" BorderBrush="#00E5FF" BorderThickness="1">
+                            <StackPanel>
+                                <DockPanel LastChildFill="True" Margin="0,0,0,8">
+                                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"
+                                              Content="Enable Auto-Roaming" Foreground="#00E5FF" FontWeight="Bold" FontSize="12"
+                                              VerticalAlignment="Center" Cursor="Hand"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="26" Height="26" CornerRadius="6" Background="#102538" Margin="0,0,8,0">
+                                            <TextBlock Text="🔄" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="SMART AUTO-ROAMING &amp; STRONGEST-NETWORK HANDOVER" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF"/>
+                                            <TextBlock Text="Fast seamless reconnect to stronger saved networks when current link drops below threshold, with 30s anti-flapping guard."
+                                                       FontSize="11" Foreground="#8FA0C2"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </DockPanel>
+
+                                <!-- Preferences Row -->
+                                <Border Background="#0E121D" CornerRadius="6" Padding="12,10" Margin="0,4,0,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="16"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- Trigger Signal Threshold -->
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Trigger Roaming When Signal Drops Below:" FontSize="11" FontWeight="SemiBold" Foreground="#E2E8F0" Margin="0,0,0,4"/>
+                                            <ComboBox ItemsSource="{Binding SecureConnect.RoamingSignalThresholdOptions}"
+                                                      SelectedItem="{Binding SecureConnect.RoamingSignalThresholdChoice}"
+                                                      Height="30" FontSize="11"
+                                                      IsEnabled="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"/>
+                                        </StackPanel>
+
+                                        <!-- Hysteresis Delta Advantage -->
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Required Signal Advantage (Hysteresis Delta):" FontSize="11" FontWeight="SemiBold" Foreground="#E2E8F0" Margin="0,0,0,4"/>
+                                            <ComboBox ItemsSource="{Binding SecureConnect.RoamingHysteresisDeltaOptions}"
+                                                      SelectedItem="{Binding SecureConnect.RoamingHysteresisDeltaChoice}"
+                                                      Height="30" FontSize="11"
+                                                      IsEnabled="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Live Roaming Status Bar -->
+                                <Border Background="#101826" CornerRadius="5" Padding="10,6" Margin="0,8,0,0"
+                                        Visibility="{Binding SecureConnect.IsSmartAutoRoamingEnabled, Converter={StaticResource BoolVisConv}}">
+                                    <DockPanel LastChildFill="True">
+                                        <TextBlock Text="&#x25C9;" FontSize="11" Foreground="#00E676" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding SecureConnect.RoamingStatusText}" FontSize="11" Foreground="#00E5FF" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 

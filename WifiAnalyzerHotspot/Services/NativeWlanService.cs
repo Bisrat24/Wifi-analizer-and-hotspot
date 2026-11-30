@@ -611,15 +611,18 @@ namespace WifiAnalyzerHotspot.Services
 
         private static string MapAuth(uint algorithm, bool secured)
         {
-            // DOT11_AUTH_ALGORITHM values used by the WLAN API.
+            // DOT11_AUTH_ALGORITHM values used by the WLAN API (wlanapi.h).
             return algorithm switch
             {
                 1 or 2 => "Open",
                 3 or 4 => "WPA-Personal",
-                5 => "WPA2-Enterprise",
-                6 => "WPA2-Personal",
-                7 => "WPA3-Enterprise",
-                8 or 9 => "WPA3-Personal",
+                5 => "WPA-None",
+                6 => "WPA2-Enterprise",
+                7 => "WPA2-Personal",
+                8 => "WPA3-Enterprise",
+                9 => "WPA3-Personal (SAE)",
+                10 => "Enhanced Open (OWE)",
+                11 => "WPA3-Enterprise (192-bit)",
                 _ => secured ? "WPA2-Personal" : "Open"
             };
         }
@@ -634,6 +637,36 @@ namespace WifiAnalyzerHotspot.Services
                 0x06 => "AES (CCMP-256)",
                 _ => "AES"
             };
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SYSTEM_POWER_STATUS
+        {
+            public byte ACLineStatus; // 0 = Offline (Battery), 1 = Online (AC), 255 = Unknown
+            public byte BatteryFlag;
+            public byte BatteryLifePercent;
+            public byte SystemStatusFlag;
+            public int BatteryLifeTime;
+            public int BatteryFullLifeTime;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        public static bool CheckBatteryPowerSaver(out int batteryPercent)
+        {
+            batteryPercent = -1;
+            try
+            {
+                if (GetSystemPowerStatus(out var status))
+                {
+                    batteryPercent = status.BatteryLifePercent;
+                    // ACLineStatus 0 means running on DC battery (unplugged)
+                    return status.ACLineStatus == 0 && status.BatteryLifePercent < 25;
+                }
+            }
+            catch { }
+            return false;
         }
     }
 }

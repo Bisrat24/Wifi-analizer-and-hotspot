@@ -14,6 +14,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.7.8] - 2026-11-30
+
+### Added
+- **Configurable Scan Cadence Presets & Battery-Aware Polling:**
+  - Added user-selectable scan cadence dropdown in the top header toolbar: `2s (Ultra-Fast)`, `4s (Balanced • Recommended)`, `10s (Power-Saver)`, and `Manual Only`.
+  - Integrated native Win32 `GetSystemPowerStatus` battery check: when running on DC battery power with remaining charge under 25%, automatically throttles high-frequency scanning to 10 seconds to conserve battery life and illuminates a prominent `⚡ Power-Saver` indicator badge.
+  - Automatically suspends high-frequency polling when set to `Manual Only`, reducing CPU and background Wi-Fi radio activity.
+  - Dynamically adjusts background scan intervals when switching between the Spectrum Analyzer/Secure Connect tabs and utility tabs to prevent unnecessary netsh spawns.
+- **Next-Gen Security Classification (WPA3-SAE, WPA3-Ent, OWE):**
+  - Upgraded native WLAN API authentication mapping for DOT11 algorithms: `WPA3-Personal (SAE)`, `WPA3-Enterprise`, `Enhanced Open (OWE)`, and `WPA2/WPA3 Transition`.
+  - Added intuitive visual security badges and icons across both the Spectrum Analyzer DataGrid and Secure Connect network cards: `🛡️ WPA3`, `🌐 OWE`, `🔄 WPA2/WPA3`, `🔒 WPA2`, and `🔓 Open`.
+- **Smart Auto-Roaming & Strongest-Network Handover with Threshold Preferences:**
+  - Added autonomous auto-roaming engine that monitors connection signal quality and performs rapid (<800ms) handover to stronger saved networks when the active link degrades.
+  - Configurable signal trigger threshold preferences: `25% (Weak Link Only)`, `35% (Balanced • Recommended)`, `50% (Proactive Roaming)`.
+  - Configurable hysteresis delta advantage preferences: `+15% (Aggressive Handover)`, `+20% (Balanced • Recommended)`, `+30% (High Resistance to Flapping)`.
+  - Integrated 30-second anti-flapping guard to eliminate rapid bouncing between equidistant access points.
+  - Added dedicated **SMART AUTO-ROAMING & STRONGEST-NETWORK HANDOVER** configuration card in the Secure Connect tab and real-time roaming status feedback in both the main window and mini-window.
+  - Logs all roaming transitions to the Hotspot & Network Timeline with signal differential analytics.
+- **Automated Self-Check Verification:** Added regression test assertions for WPA3/OWE classification, scan cadence presets, battery-aware fallback defaults, smart auto-roaming preferences, and `v1.7.8` version consistency.
+
+### Changed
+- Promoted project release to `v1.7.8` across window title bars (`WiFi Analyzer & Hotspot Pro (v1.7.8)`), companion mini-window (`Secure Connect — AnyConnect Wi-Fi Manager (v1.7.8)`), top header controls, sidebar branding badges, application manifest, assembly metadata, and self-check test suite.
+
+---
+
 ## [v1.7.7] - 2026-11-29
 
 ### Added

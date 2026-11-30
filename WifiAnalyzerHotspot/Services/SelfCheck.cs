@@ -315,9 +315,51 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(sec.IsAutoRefreshEnabled == true, "IsAutoRefreshEnabled must default to true in SecureConnectModel");
             }, failures);
 
+            Check("WPA3 and OWE security classification", () =>
+            {
+                var wpa3 = new WifiNetwork { Authentication = "WPA3-Personal (SAE)" };
+                Expect(wpa3.IsWpa3, "WPA3-Personal must be flagged as WPA3");
+                Expect(wpa3.SecurityStandard == "WPA3", "SecurityStandard must be WPA3");
+                Expect(wpa3.SecurityIcon == "🛡️", "SecurityIcon must be shield");
+
+                var owe = new WifiNetwork { Authentication = "Enhanced Open (OWE)" };
+                Expect(owe.IsOwe, "Enhanced Open must be flagged as OWE");
+                Expect(owe.SecurityStandard == "OWE", "SecurityStandard must be OWE");
+                Expect(owe.SecurityIcon == "🌐", "SecurityIcon must be globe");
+
+                var wpa2 = new WifiNetwork { Authentication = "WPA2-Personal" };
+                Expect(!wpa2.IsWpa3 && !wpa2.IsOwe && wpa2.IsSecured, "WPA2 must be secured but not WPA3/OWE");
+                Expect(wpa2.SecurityIcon == "🔒", "SecurityIcon must be lock");
+
+                var open = new WifiNetwork { Authentication = "Open" };
+                Expect(!open.IsSecured, "Open must not be secured");
+                Expect(open.SecurityIcon == "🔓", "SecurityIcon must be unlock");
+            }, failures);
+
+            Check("Scan cadence presets and battery-aware fallback defaults", () =>
+            {
+                var settings = new Models.AppSettingsModel();
+                Expect(settings.ScanCadenceSeconds == 4, "ScanCadenceSeconds must default to 4");
+                Expect(settings.BatterySaverFallbackEnabled == true, "BatterySaverFallbackEnabled must default to true");
+            }, failures);
+
+            Check("Smart auto-roaming configuration defaults and options", () =>
+            {
+                var settings = new Models.AppSettingsModel();
+                Expect(settings.EnableSmartAutoRoaming == false, "EnableSmartAutoRoaming must default to false (opt-in)");
+                Expect(settings.AutoRoamingSignalThreshold == 35, "AutoRoamingSignalThreshold must default to 35%");
+                Expect(settings.AutoRoamingHysteresisDelta == 20, "AutoRoamingHysteresisDelta must default to 20%");
+
+                var sec = new Models.SecureConnectModel();
+                Expect(sec.RoamingSignalThresholdOptions.Count >= 3, "Must have threshold options");
+                Expect(sec.RoamingHysteresisDeltaOptions.Count >= 3, "Must have hysteresis options");
+                Expect(sec.RoamingSignalThreshold == 35, "SecureConnectModel threshold must default to 35");
+                Expect(sec.RoamingHysteresisDelta == 20, "SecureConnectModel delta must default to 20");
+            }, failures);
+
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.7", $"Version string must be v1.7.7 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.8", $"Version string must be v1.7.8 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             string logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "WifiAnalyzerHotspot_selfcheck.log");

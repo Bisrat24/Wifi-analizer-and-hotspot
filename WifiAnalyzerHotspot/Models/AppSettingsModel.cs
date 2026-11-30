@@ -334,6 +334,41 @@ namespace WifiAnalyzerHotspot.Models
             set { _autoRefreshSecureConnect = value; OnPropertyChanged(); }
         }
 
+        private int _scanCadenceSeconds = 4;
+        public int ScanCadenceSeconds
+        {
+            get => _scanCadenceSeconds;
+            set { _scanCadenceSeconds = value; OnPropertyChanged(); }
+        }
+
+        private bool _batterySaverFallbackEnabled = true;
+        public bool BatterySaverFallbackEnabled
+        {
+            get => _batterySaverFallbackEnabled;
+            set { _batterySaverFallbackEnabled = value; OnPropertyChanged(); }
+        }
+
+        private bool _enableSmartAutoRoaming = false;
+        public bool EnableSmartAutoRoaming
+        {
+            get => _enableSmartAutoRoaming;
+            set { _enableSmartAutoRoaming = value; OnPropertyChanged(); }
+        }
+
+        private int _autoRoamingSignalThreshold = 35;
+        public int AutoRoamingSignalThreshold
+        {
+            get => _autoRoamingSignalThreshold;
+            set { _autoRoamingSignalThreshold = value; OnPropertyChanged(); }
+        }
+
+        private int _autoRoamingHysteresisDelta = 20;
+        public int AutoRoamingHysteresisDelta
+        {
+            get => _autoRoamingHysteresisDelta;
+            set { _autoRoamingHysteresisDelta = value; OnPropertyChanged(); }
+        }
+
         private string _hotspotSsid = "Wifi_Hotspot";
         public string HotspotSsid
         {

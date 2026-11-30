@@ -116,7 +116,18 @@ namespace WifiAnalyzerHotspot.Models
         public string Authentication
         {
             get => _authentication;
-            set { _authentication = value; OnPropertyChanged(); }
+            set
+            {
+                _authentication = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSecured));
+                OnPropertyChanged(nameof(IsWpa3));
+                OnPropertyChanged(nameof(IsOwe));
+                OnPropertyChanged(nameof(IsWpa2Wpa3Transition));
+                OnPropertyChanged(nameof(SecurityStandard));
+                OnPropertyChanged(nameof(SecurityIcon));
+                OnPropertyChanged(nameof(SecurityBadge));
+            }
         }
 
         public string Encryption
@@ -138,9 +149,32 @@ namespace WifiAnalyzerHotspot.Models
             set { _isSaved = value; OnPropertyChanged(); }
         }
 
-        public bool IsSecured => !Authentication.Equals("Open", StringComparison.OrdinalIgnoreCase);
-        public string SecurityIcon => IsSecured ? "🔒" : "🔓";
-        public string SecurityBadge => IsSecured ? $"🔒 {Authentication}" : "🔓 Open Network";
+        public bool IsSecured => !Authentication.Equals("Open", StringComparison.OrdinalIgnoreCase) &&
+                                 !Authentication.Equals("None", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsWpa3 => Authentication.Contains("WPA3", StringComparison.OrdinalIgnoreCase) ||
+                              Authentication.Contains("SAE", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsOwe => Authentication.Contains("OWE", StringComparison.OrdinalIgnoreCase) ||
+                             Authentication.Contains("Enhanced Open", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsWpa2Wpa3Transition => Authentication.Contains("WPA2", StringComparison.OrdinalIgnoreCase) &&
+                                            (Authentication.Contains("WPA3", StringComparison.OrdinalIgnoreCase) || Authentication.Contains("Transition", StringComparison.OrdinalIgnoreCase));
+
+        public string SecurityStandard =>
+            IsWpa3 ? "WPA3" :
+            IsOwe ? "OWE" :
+            IsSecured ? "WPA2" : "Open";
+
+        public string SecurityIcon =>
+            IsWpa3 ? "🛡️" :
+            IsOwe ? "🌐" :
+            IsSecured ? "🔒" : "🔓";
+
+        public string SecurityBadge =>
+            IsWpa3 ? $"🛡️ {Authentication}" :
+            IsOwe ? $"🌐 {Authentication}" :
+            IsSecured ? $"🔒 {Authentication}" : "🔓 Open Network";
 
         public int ColorIndex
         {
