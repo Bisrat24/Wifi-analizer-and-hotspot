@@ -369,6 +369,20 @@ namespace WifiAnalyzerHotspot.Models
             set { _autoRoamingHysteresisDelta = value; OnPropertyChanged(); }
         }
 
+        private bool _forceMaxWifiPower = true;
+        public bool ForceMaxWifiPower
+        {
+            get => _forceMaxWifiPower;
+            set { _forceMaxWifiPower = value; OnPropertyChanged(); }
+        }
+
+        private bool _enableLegacyAdapterBoost = false;
+        public bool EnableLegacyAdapterBoost
+        {
+            get => _enableLegacyAdapterBoost;
+            set { _enableLegacyAdapterBoost = value; OnPropertyChanged(); }
+        }
+
         private string _hotspotSsid = "Wifi_Hotspot";
         public string HotspotSsid
         {

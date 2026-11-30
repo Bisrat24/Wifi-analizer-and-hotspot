@@ -357,9 +357,28 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(sec.RoamingHysteresisDelta == 20, "SecureConnectModel delta must default to 20");
             }, failures);
 
+            Check("Force Maximum Wi-Fi Power configuration and defaults", () =>
+            {
+                var settings = new Models.AppSettingsModel();
+                Expect(settings.ForceMaxWifiPower == true, "ForceMaxWifiPower must default to true in settings");
+                var model = new Models.HotspotModel();
+                Expect(model.IsForceMaxWifiPowerEnabled == true, "IsForceMaxWifiPowerEnabled must default to true in HotspotModel");
+                Expect(model.MaxWifiPowerBadge.Contains("MAX POWER"), "MaxWifiPowerBadge must reflect enabled state");
+            }, failures);
+
+            Check("Legacy Wi-Fi Hardware Accelerator configuration and defaults", () =>
+            {
+                var settings = new Models.AppSettingsModel();
+                Expect(settings.EnableLegacyAdapterBoost == false, "EnableLegacyAdapterBoost must default to false (opt-in)");
+                var model = new Models.HotspotModel();
+                Expect(model.IsLegacyAdapterBoostEnabled == false, "IsLegacyAdapterBoostEnabled must default to false");
+                model.IsLegacyAdapterBoostEnabled = true;
+                Expect(model.LegacyBoostBadge.Contains("TURBO BOOSTED"), "LegacyBoostBadge must show turbo boosted");
+            }, failures);
+
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.8", $"Version string must be v1.7.8 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.9", $"Version string must be v1.7.9 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             string logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "WifiAnalyzerHotspot_selfcheck.log");

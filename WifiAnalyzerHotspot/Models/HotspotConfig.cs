@@ -854,6 +854,59 @@ namespace WifiAnalyzerHotspot.Models
             }
         }
 
+        // ── Force Maximum Wi-Fi Power in Windows (v1.7.9) ──
+        private bool _isForceMaxWifiPowerEnabled = true;
+        public bool IsForceMaxWifiPowerEnabled
+        {
+            get => _isForceMaxWifiPowerEnabled;
+            set
+            {
+                _isForceMaxWifiPowerEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(MaxWifiPowerBadge));
+                OnPropertyChanged(nameof(MaxWifiPowerStatusText));
+            }
+        }
+
+        public string MaxWifiPowerBadge => _isForceMaxWifiPowerEnabled ? "⚡ MAX POWER (100% Tx)" : "STANDARD POWER";
+        public string MaxWifiPowerStatusText => _isForceMaxWifiPowerEnabled
+            ? "⚡ Maximum Performance: 100% Tx power, 802.11 PSP sleep disabled, USB selective suspend bypassed."
+            : "Standard Windows power scheme: may throttle transmit power or enter sleep.";
+
+        // ── Legacy Wi-Fi Hardware Accelerator & Desktop Antenna Booster (v1.7.9) ──
+        private bool _isLegacyAdapterBoostEnabled = false;
+        public bool IsLegacyAdapterBoostEnabled
+        {
+            get => _isLegacyAdapterBoostEnabled;
+            set
+            {
+                _isLegacyAdapterBoostEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(LegacyBoostBadge));
+                OnPropertyChanged(nameof(LegacyBoostStatusText));
+            }
+        }
+
+        public string LegacyBoostBadge => _isLegacyAdapterBoostEnabled ? "🚀 TURBO BOOSTED" : "OFFLOAD ON-CHIP";
+        public string LegacyBoostStatusText => _isLegacyAdapterBoostEnabled
+            ? "🚀 Legacy Accelerator Active: LSO/RSC CPU-offloaded (no FIFO drops), MTU 1472, ShortGI 400ns enabled."
+            : "Default Driver Offload: LSO/RSC handled on-chip (older USB dongles may experience FIFO drops).";
+
+        // ── Desktop Chassis RF Shadowing Alert (v1.7.9) ──
+        private bool _isChassisShadowingDetected = false;
+        public bool IsChassisShadowingDetected
+        {
+            get => _isChassisShadowingDetected;
+            set { _isChassisShadowingDetected = value; OnPropertyChanged(); }
+        }
+
+        private string _chassisShadowingAlertText = "⚠️ Desktop Antenna Shadowing: Metal PC chassis is attenuating signals. Elevate antenna or use a USB extension cable.";
+        public string ChassisShadowingAlertText
+        {
+            get => _chassisShadowingAlertText;
+            set { _chassisShadowingAlertText = value; OnPropertyChanged(); }
+        }
+
         // ── Join / Leave Timeline ──
         private bool _showTimeline = false;
         public bool ShowTimeline

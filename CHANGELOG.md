@@ -14,6 +14,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.7.9] - 2026-11-30
+
+### Added
+- **Force Maximum Wi-Fi Power in Windows Engine:**
+  - Automated `powercfg` maximum performance enforcement targeting Wireless Adapter Settings (`19cbb8fa-5279-450e-adf0-77a9b699e642` / `12bbebe6-58d6-4636-95bb-3217ef867c1a` index `0` for AC and DC), completely disabling 802.11 Power Saving Polling (PSP).
+  - Automatically unchecks "Allow the computer to turn off this device to save power" across physical and virtual Wi-Fi adapters via `Disable-NetAdapterPowerManagement`.
+  - Disables USB Selective Suspend in driver hardware registry nodes (`DisableSelectiveSuspend = 1`, `SelectiveSuspend = 0`), preventing USB Wi-Fi dongles from experiencing bus voltage drops and RF transmission throttling.
+  - Automatically scales driver-level transmit power to 100% maximum EIRP output (`*TxPowerLevel = 100`, Intel `TransmitPower = 5`, Realtek `TxPower = 100`).
+  - Added dedicated **Force Maximum Wi-Fi Power** toggle card and `⚡ MAX POWER (100% Tx)` hero status badge in the Hotspot and Low-Latency panels.
+- **Legacy Wi-Fi Hardware Accelerator & Desktop Antenna Booster (`LegacyAdapterBoosterService`):**
+  - **LSO & RSC Hardware Offload Bypass:** Disables broken hardware Large Send Offload (`Disable-NetAdapterLso`) and Receive Segment Coalescing (`Disable-NetAdapterRsc`) on legacy Wi-Fi adapters, offloading packet fragmentation to the host CPU to eliminate on-chip FIFO queue overflow drops and throughput collapse on older USB dongles.
+  - **400ns Short Guard Interval (`ShortGI`):** Automatically enables `ShortGI` in driver registry configurations, delivering an instant +11% PHY data rate boost on 802.11n radios.
+  - **SharedAccess MTU Clamping:** Clamps SoftAP adapter MTU to 1472 bytes to eliminate Path MTU black-hole packet drops and fragmentation over NAT.
+  - **SISO Bufferbloat Sizing:** Sets TCP window autotuning level to `restricted` during legacy boost to prevent bufferbloat queue collapse on low-MIMO links.
+- **Desktop Chassis RF Shadowing Alert Banner:**
+  - Continuously monitors client SNR and data flow; if connected clients experience degraded signal (<45% SNR) while near the desktop, displays a prominent amber warning explaining metal PC case RF absorption with advice to elevate the antenna via a USB extension cable.
+- **Automated Self-Check Verification:** Added regression test assertions for Force Maximum Wi-Fi Power defaults, Legacy Wi-Fi Hardware Accelerator defaults, and `v1.7.9` version code consistency.
+
+### Changed
+- Promoted project release to `v1.7.9` across window title bars (`WiFi Analyzer & Hotspot Pro (v1.7.9)`), companion mini-window (`Secure Connect — AnyConnect Wi-Fi Manager (v1.7.9)`), top header controls, sidebar branding badges, application manifest, assembly metadata, and self-check test suite.
+
+---
+
 ## [v1.7.8] - 2026-11-30
 
 ### Added

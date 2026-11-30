@@ -83,7 +83,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.7.8";
+        public const string AppVersionString = "v1.7.9";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -663,6 +663,8 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ICommand ToggleTopmostMiniWindowCommand { get; }
         public ICommand ExportNetworksCsvCommand { get; }
         public ICommand ToggleHotspotQrCodeCommand { get; }
+        public ICommand ToggleMaxWifiPowerCommand { get; }
+        public ICommand ToggleLegacyAdapterBoostCommand { get; }
         public ICommand CopyQrCodeImageCommand { get; }
         public ICommand SaveQrCodeImageCommand { get; }
         public ICommand CloseHotspotQrCodeCommand { get; }
@@ -770,6 +772,24 @@ namespace WifiAnalyzerHotspot.ViewModels
             RttHistogramBins.Add(new RttHistogramBin { Label = "> 60 ms", RangeText = "Elevated / Bufferbloat", ColorHex = "#FF5252" });
 
             Hotspot.IsGuestIsolationEnabled = _settings.IsHotspotGuestIsolationEnabled;
+            Hotspot.IsForceMaxWifiPowerEnabled = _settings.ForceMaxWifiPower;
+            Hotspot.IsLegacyAdapterBoostEnabled = _settings.EnableLegacyAdapterBoost;
+            if (Hotspot.IsForceMaxWifiPowerEnabled)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(2500);
+                    await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
+                });
+            }
+            if (Hotspot.IsLegacyAdapterBoostEnabled)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(3000);
+                    await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
+                });
+            }
             if (Hotspot.IsGuestIsolationEnabled)
             {
                 _ = Task.Run(async () =>
@@ -1504,6 +1524,24 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             ShowActiveClientsViewCommand = new RelayCommand(() => Hotspot.ShowTimeline = false);
             ShowTimelineViewCommand = new RelayCommand(() => Hotspot.ShowTimeline = true);
+
+            ToggleMaxWifiPowerCommand = new RelayCommand(async () =>
+            {
+                Hotspot.IsForceMaxWifiPowerEnabled = !Hotspot.IsForceMaxWifiPowerEnabled;
+                _settings.ForceMaxWifiPower = Hotspot.IsForceMaxWifiPowerEnabled;
+                _settingsService.SaveSettings(_settings);
+                var res = await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(Hotspot.IsForceMaxWifiPowerEnabled);
+                Hotspot.StatusMessage = res.message;
+            });
+
+            ToggleLegacyAdapterBoostCommand = new RelayCommand(async () =>
+            {
+                Hotspot.IsLegacyAdapterBoostEnabled = !Hotspot.IsLegacyAdapterBoostEnabled;
+                _settings.EnableLegacyAdapterBoost = Hotspot.IsLegacyAdapterBoostEnabled;
+                _settingsService.SaveSettings(_settings);
+                var res = await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(Hotspot.IsLegacyAdapterBoostEnabled);
+                Hotspot.StatusMessage = res.message;
+            });
 
             ToggleKeepAliveCommand = new RelayCommand(() =>
             {
@@ -2970,6 +3008,17 @@ namespace WifiAnalyzerHotspot.ViewModels
                 Hotspot.ClientCount = Hotspot.Clients.Count;
                 Hotspot.ActiveDataClientCount = Hotspot.Clients.Count(c => c.IsGettingData);
                 Hotspot.DnsStatsText = _dnsCacheService.GetStatsSummary();
+
+                // Desktop chassis RF shadowing detection
+                if (Hotspot.Clients.Count > 0 && Hotspot.IsRunning)
+                {
+                    bool isShadowed = Hotspot.Clients.Any(c => c.SnrEstimate > 0 && c.SnrEstimate < 45.0);
+                    Hotspot.IsChassisShadowingDetected = isShadowed;
+                }
+                else
+                {
+                    Hotspot.IsChassisShadowingDetected = false;
+                }
                 if (Hotspot.ClientCount > 0)
                 {
                     if (Hotspot.ActiveDataClientCount == Hotspot.ClientCount)
@@ -3067,6 +3116,14 @@ namespace WifiAnalyzerHotspot.ViewModels
                         if (Hotspot.NeverSleep247Hotspot)
                         {
                             App.AcquireSystemWakeLock();
+                        }
+                        if (Hotspot.IsForceMaxWifiPowerEnabled)
+                        {
+                            _ = LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
+                        }
+                        if (Hotspot.IsLegacyAdapterBoostEnabled)
+                        {
+                            _ = LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
                         }
                     }
                 }

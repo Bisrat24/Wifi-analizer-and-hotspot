@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.7.8)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.7.9)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="v1.7.8" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="v1.7.9" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                 </StackPanel>
                             </StackPanel>
@@ -195,7 +195,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="WiFi Analyzer &amp; Hotspot Pro v1.7.8">
+                                ToolTip="WiFi Analyzer &amp; Hotspot Pro v1.7.9">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -1337,6 +1337,24 @@
                     </Grid>
                 </Border>
 
+                <!-- Desktop Chassis RF Shadowing Alert Banner (v1.7.9) -->
+                <Border Background="#2A1B0E" BorderBrush="#FF9100" BorderThickness="1.5" CornerRadius="8" Padding="12,10" Margin="0,0,0,12"
+                        Visibility="{Binding Hotspot.IsChassisShadowingDetected, Converter={StaticResource BoolVisConv}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="📡" FontSize="20" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="DESKTOP ANTENNA RF SHADOWING DETECTED" FontSize="11" FontWeight="Bold" Foreground="#FF9100"/>
+                            <TextBlock Text="{Binding Hotspot.ChassisShadowingAlertText}" FontSize="11" Foreground="#FFE082" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            <TextBlock Text="💡 Quick Fix: Elevate your USB Wi-Fi dongle or antenna with a 1-meter USB extension cable above the PC case for an immediate 5x–10x speed boost."
+                                       FontSize="10" Foreground="#A2B1CD" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
                 <!-- Hotspot Control Banner -->
                 <Border Style="{StaticResource CardBorder}" Padding="12,10" Margin="0,0,0,12">
                     <StackPanel HorizontalAlignment="Center">
@@ -1353,6 +1371,24 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#x1F6E1;&#xFE0F;" FontFamily="Segoe UI Emoji" FontSize="11" Margin="0,0,4,0"/>
                                     <TextBlock Text="24/7 ALWAYS-ON" FontSize="10" FontWeight="Bold" Foreground="#00E676"/>
+                                </StackPanel>
+                            </Border>
+                            <!-- Force Maximum Wi-Fi Power Badge (v1.7.9) -->
+                            <Border Background="#2B2214" BorderBrush="#FFB300" BorderThickness="1" CornerRadius="4" Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Visibility="{Binding Hotspot.IsForceMaxWifiPowerEnabled, Converter={StaticResource BoolVisConv}}"
+                                    ToolTip="{Binding Hotspot.MaxWifiPowerStatusText}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="⚡" FontSize="11" Margin="0,0,4,0"/>
+                                    <TextBlock Text="MAX POWER (100% Tx)" FontSize="10" FontWeight="Bold" Foreground="#FFB300"/>
+                                </StackPanel>
+                            </Border>
+                            <!-- Legacy Hardware Booster Badge (v1.7.9) -->
+                            <Border Background="#162D42" BorderBrush="#00B0FF" BorderThickness="1" CornerRadius="4" Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Visibility="{Binding Hotspot.IsLegacyAdapterBoostEnabled, Converter={StaticResource BoolVisConv}}"
+                                    ToolTip="{Binding Hotspot.LegacyBoostStatusText}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="🚀" FontSize="11" Margin="0,0,4,0"/>
+                                    <TextBlock Text="TURBO BOOSTED" FontSize="10" FontWeight="Bold" Foreground="#00E5FF"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -2141,6 +2177,58 @@
                             <Expander Header="Low-Latency &amp; Networking" IsExpanded="False" Foreground="#E2E8F0" Background="#10192A"
                                       BorderBrush="#1C2E4A" BorderThickness="1" Margin="0,0,0,10">
                                 <StackPanel Margin="8">
+
+                            <!-- Force Maximum Wi-Fi Power in Windows Card (v1.7.9) -->
+                            <Border Background="#1A180E" BorderBrush="#FFB300" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Command="{Binding ToggleMaxWifiPowerCommand}" Style="{StaticResource ModernBtn}"
+                                            Height="28" Padding="10,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="⚡" Margin="0,0,4,0"/>
+                                            <TextBlock Text="Toggle Max Power" FontSize="11" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <CheckBox IsChecked="{Binding Hotspot.IsForceMaxWifiPowerEnabled}" Command="{Binding ToggleMaxWifiPowerCommand}"
+                                              Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
+                                        <StackPanel Orientation="Vertical" Margin="4,0,0,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="⚡" Margin="0,0,5,0" Foreground="#FFB300"/>
+                                                <TextBlock Text="Force Maximum Wi-Fi Power in Windows (100% Tx Power • Zero Sleep)" FontWeight="Bold" FontSize="12" Foreground="#FFB300"/>
+                                                <Border Background="#33FFB300" CornerRadius="3" Padding="5,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Hotspot.MaxWifiPowerBadge}" FontSize="9" FontWeight="Bold" Foreground="#FFB300"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Forces active Windows power scheme (AC &amp; DC) to Maximum Performance, disables 802.11 PSP power saving, eliminates USB Selective Suspend, and scales driver to 100% Tx power." FontSize="10" Foreground="#FFE082" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- Legacy Wi-Fi Hardware Accelerator & Desktop Antenna Booster Card (v1.7.9) -->
+                            <Border Background="#0F1E2E" BorderBrush="#00E5FF" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Command="{Binding ToggleLegacyAdapterBoostCommand}" Style="{StaticResource ModernBtn}"
+                                            Height="28" Padding="10,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="🚀" Margin="0,0,4,0"/>
+                                            <TextBlock Text="Toggle Accelerator" FontSize="11" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <CheckBox IsChecked="{Binding Hotspot.IsLegacyAdapterBoostEnabled}" Command="{Binding ToggleLegacyAdapterBoostCommand}"
+                                              Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
+                                        <StackPanel Orientation="Vertical" Margin="4,0,0,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="🚀" Margin="0,0,5,0" Foreground="#00E5FF"/>
+                                                <TextBlock Text="Legacy Wi-Fi Hardware Accelerator &amp; Desktop Antenna Booster" FontWeight="Bold" FontSize="12" Foreground="#00E5FF"/>
+                                                <Border Background="#1E385B" CornerRadius="3" Padding="5,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Hotspot.LegacyBoostBadge}" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock Text="Bypasses broken driver hardware LSO/RSC offloads (prevents FIFO queue overflow drops on older USB dongles), sets MTU to 1472 bytes, enables 400ns ShortGI (+11% speed), and tightens TCP window sizing." FontSize="10" Foreground="#A5F3FC" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                </DockPanel>
+                            </Border>
 
                             <!-- Zero-Jitter TCP Stack Tuning Card -->
                             <Border Background="#10192A" BorderBrush="#1C2E4A" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">

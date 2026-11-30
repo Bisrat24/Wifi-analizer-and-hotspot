@@ -1,6 +1,25 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.7.8)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.7.9)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.7.9: Force Maximum Wi-Fi Power & Legacy Antenna Booster
+
+- **Force Maximum Wi-Fi Power in Windows Engine:**
+  - **Automated `powercfg` Wireless Power Policy:** Configures the Windows active power scheme (AC & DC) for Wireless Adapter Settings (`19cbb8fa-5279-450e-adf0-77a9b699e642` / `12bbebe6-58d6-4636-95bb-3217ef867c1a`) to index `0` (`Maximum Performance`), completely eliminating 802.11 Power Saving Polling (PSP) sleep states.
+  - **Device Power Management Removal:** Runs `Disable-NetAdapterPowerManagement` across physical and virtual Wi-Fi adapters, unchecking "Allow the computer to turn off this device to save power" in Device Manager.
+  - **USB Selective Suspend Bypass:** Sets `DisableSelectiveSuspend = 1` in driver hardware registry nodes to prevent USB Wi-Fi dongles from experiencing bus voltage drops or wattage throttling.
+  - **Driver-Level 100% Transmit Power:** Scales driver transmit power to maximum legal output (`*TxPowerLevel = 100`, Intel `TransmitPower = 5`, Realtek `TxPower = 100`).
+  - **Dedicated UI Card & Status Badges:** Adds a quick-toggle card and live `⚡ MAX POWER (100% Tx)` hero status badge in the Hotspot and Low-Latency panels.
+- **Legacy Wi-Fi Hardware Accelerator (`LegacyAdapterBoosterService`):**
+  - **Hardware LSO & RSC Offload Bypass:** Disables broken hardware Large Send Offload (`Disable-NetAdapterLso`) and Receive Segment Coalescing (`Disable-NetAdapterRsc`), routing packet segmentation to the multi-core host CPU to prevent on-chip FIFO queue drops on older USB dongles.
+  - **Short Guard Interval (`ShortGI`):** Enables 400ns Short Guard Interval for an instant +11% PHY data rate boost on 802.11n radios.
+  - **SharedAccess MTU Clamping:** Clamps SoftAP MTU to 1472 bytes to eliminate Path MTU black-hole packet drops and fragmentation over NAT.
+  - **SISO Bufferbloat Sizing:** Sets TCP window autotuning level to `restricted` to keep adapter queues lean and prevent ping spikes under client load.
+- **Desktop Chassis RF Shadowing Alert:**
+  - Real-time client signal diagnostics: alerts users when connected clients experience degraded SNR (<45%) due to metal desktop PC case RF shielding, recommending a 1-meter USB extension cable for a 5x–10x speed boost.
+- **Version Alignment & Automated Self-Check:** Window title bars and headers display `(v1.7.9)` upon opening with complete startup self-check assertion coverage.
 
 ---
 
