@@ -40,68 +40,69 @@ namespace WifiAnalyzerHotspot.Services
 
         public AppSettingsModel LoadSettings()
         {
-            try
+            lock (_saveLock)
             {
-                if (File.Exists(SettingsFilePath))
+                try
                 {
-                    string json = File.ReadAllText(SettingsFilePath);
-                    var loaded = JsonSerializer.Deserialize<AppSettingsModel>(json);
-                    if (loaded != null)
+                    if (File.Exists(SettingsFilePath))
                     {
-                        // One-time migration for v1.3.1 profiles: ensure opt-in defaults to false
-                        if (!loaded.HasMigratedGigabitOptIn)
+                        string json = File.ReadAllText(SettingsFilePath);
+                        var loaded = JsonSerializer.Deserialize<AppSettingsModel>(json);
+                        if (loaded != null)
                         {
-                            loaded.PreserveGigabitLinkSpeed = false;
-                            loaded.HasMigratedGigabitOptIn = true;
-                        }
-
-                        // Load backed up original driver values into optimizer memory
-                        EthernetSpeedOptimizer.LoadOriginalValuesBackup(loaded.OriginalDriverPropertiesBackup);
-                        EthernetSpeedOptimizer.HasModifiedDriverProperties = loaded.HasModifiedDriverProperties;
-                        TcpGamingOptimizer.LoadOriginalTcpBackup(loaded.OriginalTcpSettingsBackup);
-
-                        // Normalize legacy/renamed Bufferbloat target strings
-                        if (!string.IsNullOrWhiteSpace(loaded.BufferbloatTarget))
-                        {
-                            if (loaded.BufferbloatTarget.Contains("Entire PC", StringComparison.OrdinalIgnoreCase))
+                            // One-time migration for v1.3.1 profiles: ensure opt-in defaults to false
+                            if (!loaded.HasMigratedGigabitOptIn)
                             {
-                                loaded.BufferbloatTarget = "Entire PC Uplink (All Adapters)";
+                                loaded.PreserveGigabitLinkSpeed = false;
+                                loaded.HasMigratedGigabitOptIn = true;
                             }
-                            else if (!loaded.BufferbloatTarget.Equals("Hotspot Only", StringComparison.OrdinalIgnoreCase))
-                            {
-                                loaded.BufferbloatTarget = "Hotspot Only";
-                            }
-                        }
 
-                        loaded.ProxyPassword = DpapiSecret.Unprotect(loaded.ProxyPassword);
-                        loaded.HotspotPassword = DpapiSecret.Unprotect(loaded.HotspotPassword);
-                        ApplyProxy(loaded);
-                        bool isActuallyEnabledInOs = IsWindowsStartupEnabled();
-                        if (loaded.StartWithWindows && !isActuallyEnabledInOs)
-                        {
-                            // OS state differs from user preference (e.g. task was removed externally):
-                            // Do not seed cache so ConfigureWindowsStartup can repair it
-                            _lastConfiguredStartupEnabled = null;
+                            // Load backed up original driver values into optimizer memory
+                            EthernetSpeedOptimizer.LoadOriginalValuesBackup(loaded.OriginalDriverPropertiesBackup);
+                            EthernetSpeedOptimizer.HasModifiedDriverProperties = loaded.HasModifiedDriverProperties;
+                            TcpGamingOptimizer.LoadOriginalTcpBackup(loaded.OriginalTcpSettingsBackup);
+
+                            // Normalize legacy/renamed Bufferbloat target strings
+                            if (!string.IsNullOrWhiteSpace(loaded.BufferbloatTarget))
+                            {
+                                if (loaded.BufferbloatTarget.Contains("Entire PC", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    loaded.BufferbloatTarget = "Entire PC Uplink (All Adapters)";
+                                }
+                                else if (!loaded.BufferbloatTarget.Equals("Hotspot Only", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    loaded.BufferbloatTarget = "Hotspot Only";
+                                }
+                            }
+
+                            loaded.ProxyPassword = DpapiSecret.Unprotect(loaded.ProxyPassword);
+                            loaded.HotspotPassword = DpapiSecret.Unprotect(loaded.HotspotPassword);
+                            ApplyProxy(loaded);
+                            bool isActuallyEnabledInOs = IsWindowsStartupEnabled();
+                            if (loaded.StartWithWindows && !isActuallyEnabledInOs)
+                            {
+                                _lastConfiguredStartupEnabled = null;
+                            }
+                            else
+                            {
+                                _lastConfiguredStartupEnabled = loaded.StartWithWindows;
+                            }
+                            _lastConfiguredStartupMinimized = loaded.StartMinimized;
+                            _lastConfiguredExePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "WifiAnalyzerHotspot.exe");
+                            return loaded;
                         }
-                        else
-                        {
-                            _lastConfiguredStartupEnabled = loaded.StartWithWindows;
-                        }
-                        _lastConfiguredStartupMinimized = loaded.StartMinimized;
-                        _lastConfiguredExePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "WifiAnalyzerHotspot.exe");
-                        return loaded;
                     }
                 }
-            }
-            catch { }
+                catch { }
 
-            // Fresh profile (no prior settings file): start with migration flag set so user's explicit choices persist
-            var defaults = new AppSettingsModel { HasMigratedGigabitOptIn = true };
-            ApplyProxy(defaults);
-            return defaults;
+                // Fresh profile (no prior settings file): start with migration flag set so user's explicit choices persist
+                var defaults = new AppSettingsModel { HasMigratedGigabitOptIn = true };
+                ApplyProxy(defaults);
+                return defaults;
+            }
         }
 
-        public void SaveSettings(AppSettingsModel settings)
+        public void SaveSettings(AppSettingsModel settings, Action<bool, string>? onStartupConfigured = null)
         {
             lock (_saveLock)
             {
@@ -135,7 +136,7 @@ namespace WifiAnalyzerHotspot.Services
                     File.Move(tempPath, SettingsFilePath, overwrite: true);
 
                     ApplyProxy(settings);
-                    ConfigureWindowsStartup(settings.StartWithWindows, settings.StartMinimized);
+                    ConfigureWindowsStartup(settings.StartWithWindows, settings.StartMinimized, onStartupConfigured);
                 }
                 catch { }
             }
@@ -144,81 +145,115 @@ namespace WifiAnalyzerHotspot.Services
         // ==================== WINDOWS STARTUP SCHEDULED TASK ====================
         // A highest-privileges logon task starts the app elevated without a UAC prompt.
         // The legacy HKCU Run entry is removed so startup is not triggered twice.
+        private static readonly object _startupLock = new();
         private static string? _lastConfiguredExePath = null;
         private static bool? _lastConfiguredStartupEnabled = null;
         private static bool? _lastConfiguredStartupMinimized = null;
 
-        public static void ConfigureWindowsStartup(bool enable, bool startMinimized)
+        public static void ConfigureWindowsStartup(bool enable, bool startMinimized, Action<bool, string>? onComplete = null)
         {
             string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "WifiAnalyzerHotspot.exe");
 
-            if (_lastConfiguredStartupEnabled == enable &&
-                _lastConfiguredStartupMinimized == startMinimized &&
-                string.Equals(_lastConfiguredExePath, exePath, StringComparison.OrdinalIgnoreCase))
+            lock (_startupLock)
             {
-                return; // State unchanged; eliminate redundant schtasks.exe process spawn and disk thrashing on HDDs
+                if (_lastConfiguredStartupEnabled == enable &&
+                    _lastConfiguredStartupMinimized == startMinimized &&
+                    string.Equals(_lastConfiguredExePath, exePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    onComplete?.Invoke(true, enable
+                        ? $"Windows startup active ({(startMinimized ? "minimized to tray" : "normal window")})"
+                        : "Windows startup disabled");
+                    return; // State unchanged; eliminate redundant schtasks.exe process spawn
+                }
             }
 
             Task.Run(() =>
             {
-                try
+                lock (_startupLock)
                 {
-                    try
+                    if (_lastConfiguredStartupEnabled == enable &&
+                        _lastConfiguredStartupMinimized == startMinimized &&
+                        string.Equals(_lastConfiguredExePath, exePath, StringComparison.OrdinalIgnoreCase))
                     {
-                        using var runKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
-                            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
-                        runKey?.DeleteValue(StartupTaskName, false);
-                    }
-                    catch { }
-
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = "schtasks.exe",
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-
-                    if (enable)
-                    {
-                        psi.ArgumentList.Add("/Create");
-                        psi.ArgumentList.Add("/TN");
-                        psi.ArgumentList.Add(StartupTaskName);
-                        psi.ArgumentList.Add("/SC");
-                        psi.ArgumentList.Add("ONLOGON");
-                        psi.ArgumentList.Add("/RL");
-                        psi.ArgumentList.Add("HIGHEST");
-                        psi.ArgumentList.Add("/TR");
-                        psi.ArgumentList.Add(startMinimized ? $"\"{exePath}\" --minimized" : $"\"{exePath}\"");
-                        psi.ArgumentList.Add("/F");
-                    }
-                    else
-                    {
-                        psi.ArgumentList.Add("/Delete");
-                        psi.ArgumentList.Add("/TN");
-                        psi.ArgumentList.Add(StartupTaskName);
-                        psi.ArgumentList.Add("/F");
-                    }
-
-                    using var p = Process.Start(psi);
-                    if (p == null) return;
-                    bool exited = p.WaitForExit(8000);
-                    if (!exited)
-                    {
-                        try { p.Kill(true); } catch { }
                         return;
                     }
-
-                    // Stamp deduplication cache only upon verified successful execution
-                    if (p.ExitCode == 0)
+                    try
                     {
-                        _lastConfiguredStartupEnabled = enable;
-                        _lastConfiguredStartupMinimized = startMinimized;
-                        _lastConfiguredExePath = exePath;
+                        try
+                        {
+                            using var runKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true);
+                            runKey?.DeleteValue(StartupTaskName, false);
+                        }
+                        catch { }
+
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = "schtasks.exe",
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true
+                        };
+
+                        if (enable)
+                        {
+                            psi.ArgumentList.Add("/Create");
+                            psi.ArgumentList.Add("/TN");
+                            psi.ArgumentList.Add(StartupTaskName);
+                            psi.ArgumentList.Add("/SC");
+                            psi.ArgumentList.Add("ONLOGON");
+                            psi.ArgumentList.Add("/RL");
+                            psi.ArgumentList.Add("HIGHEST");
+                            psi.ArgumentList.Add("/TR");
+                            psi.ArgumentList.Add(startMinimized ? $"\"{exePath}\" --minimized" : $"\"{exePath}\"");
+                            psi.ArgumentList.Add("/F");
+                        }
+                        else
+                        {
+                            psi.ArgumentList.Add("/Delete");
+                            psi.ArgumentList.Add("/TN");
+                            psi.ArgumentList.Add(StartupTaskName);
+                            psi.ArgumentList.Add("/F");
+                        }
+
+                        using var p = Process.Start(psi);
+                        if (p == null)
+                        {
+                            onComplete?.Invoke(false, "Could not start schtasks.exe");
+                            return;
+                        }
+                        _ = p.StandardOutput.ReadToEndAsync();
+                        string errText = string.Empty;
+                        var errTask = p.StandardError.ReadToEndAsync();
+                        bool exited = p.WaitForExit(8000);
+                        if (!exited)
+                        {
+                            try { p.Kill(true); } catch { }
+                            onComplete?.Invoke(false, "Startup task configuration timed out.");
+                            return;
+                        }
+                        try { errText = errTask.GetAwaiter().GetResult().Trim(); } catch { }
+
+                        if (p.ExitCode == 0 || (!enable && errText.Contains("cannot find", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            _lastConfiguredStartupEnabled = enable;
+                            _lastConfiguredStartupMinimized = startMinimized;
+                            _lastConfiguredExePath = exePath;
+                            onComplete?.Invoke(true, enable
+                                ? $"✓ Scheduled elevated startup task created ({(startMinimized ? "minimized" : "windowed")})"
+                                : "✓ Windows startup task removed");
+                        }
+                        else
+                        {
+                            onComplete?.Invoke(false, $"Startup task error (exit {p.ExitCode}): {(string.IsNullOrWhiteSpace(errText) ? "Run as Administrator" : errText)}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        onComplete?.Invoke(false, $"Startup configuration error: {ex.Message}");
                     }
                 }
-                catch { }
             });
         }
 
@@ -388,40 +423,70 @@ namespace WifiAnalyzerHotspot.Services
             return "Active (Resolved)";
         }
 
-        public async Task<(bool success, string message)> ApplyDnsToAdapterAsync(string? adapterName, string provider)
+        public async Task<(bool success, string message)> ApplyDnsToAdapterAsync(
+            string? adapterName,
+            string provider,
+            bool enableDohEncryption = false,
+            string? customDohUrl = null)
         {
             if (string.IsNullOrWhiteSpace(adapterName))
                 return (false, "No active network adapter found to configure.");
 
             string primaryIp = "1.1.1.1";
             string secondaryIp = "1.0.0.1";
+            string dohTemplate = "https://cloudflare-dns.com/dns-query";
 
             if (provider.Contains("Google"))
             {
                 primaryIp = "8.8.8.8";
                 secondaryIp = "8.8.4.4";
+                dohTemplate = "https://dns.google/dns-query";
             }
             else if (provider.Contains("Quad9"))
             {
                 primaryIp = "9.9.9.9";
                 secondaryIp = "149.112.112.112";
+                dohTemplate = "https://dns.quad9.net/dns-query";
             }
             else if (provider.Contains("AdGuard"))
             {
                 primaryIp = "94.140.14.14";
                 secondaryIp = "94.140.15.15";
+                dohTemplate = "https://dns.adguard-dns.com/dns-query";
+            }
+            else if (!string.IsNullOrWhiteSpace(customDohUrl))
+            {
+                dohTemplate = customDohUrl.Trim();
             }
 
             try
             {
-                await Task.Run(() =>
+                bool dohApplied = false;
+                await Task.Run(async () =>
                 {
-                    RunProcess("netsh", $"interface ipv4 set dnsservers name=\"{adapterName}\" static {primaryIp} primary validate=no");
-                    RunProcess("netsh", $"interface ipv4 add dnsservers name=\"{adapterName}\" {secondaryIp} index=2 validate=no");
-                    RunProcess("ipconfig", "/flushdns");
+                    await ProcessRunner.RunAsync("netsh", new[] { "interface", "ipv4", "set", "dnsservers", $"name={adapterName}", "static", primaryIp, "primary", "validate=no" }, timeoutMs: 4000).ConfigureAwait(false);
+                    await ProcessRunner.RunAsync("netsh", new[] { "interface", "ipv4", "add", "dnsservers", $"name={adapterName}", secondaryIp, "index=2", "validate=no" }, timeoutMs: 4000).ConfigureAwait(false);
+
+                    if (enableDohEncryption && !string.IsNullOrWhiteSpace(dohTemplate))
+                    {
+                        var dohRes = await ProcessRunner.RunAsync("netsh", new[]
+                        {
+                            "dns", "add", "encryption", $"server={primaryIp}", $"dohtemplate={dohTemplate}", "autoupgrade=yes", "udpfallback=yes"
+                        }, timeoutMs: 4000).ConfigureAwait(false);
+                        dohApplied = (dohRes.Completed && dohRes.ExitCode == 0);
+                        await ProcessRunner.RunAsync("netsh", new[]
+                        {
+                            "dns", "add", "encryption", $"server={secondaryIp}", $"dohtemplate={dohTemplate}", "autoupgrade=yes", "udpfallback=yes"
+                        }, timeoutMs: 4000).ConfigureAwait(false);
+                    }
+
+                    await ProcessRunner.RunAsync("ipconfig", new[] { "/flushdns" }, timeoutMs: 4000).ConfigureAwait(false);
                 });
 
-                return (true, $"✓ Configured {provider} ({primaryIp}, {secondaryIp}) on adapter '{adapterName}'. DNS cache flushed.");
+                string dohNote = enableDohEncryption
+                    ? (dohApplied ? " + Windows DoH encryption enabled" : " (DoH template requires Windows 11 22H2+)")
+                    : string.Empty;
+                return (true, $"✓ Configured {provider} ({primaryIp}, {secondaryIp}) on adapter '{adapterName}'{dohNote}. DNS cache flushed.");
             }
             catch (Exception ex)
             {
@@ -436,10 +501,10 @@ namespace WifiAnalyzerHotspot.Services
 
             try
             {
-                await Task.Run(() =>
+                await Task.Run(async () =>
                 {
-                    RunProcess("netsh", $"interface ipv4 set dnsservers name=\"{adapterName}\" source=dhcp");
-                    RunProcess("ipconfig", "/flushdns");
+                    await ProcessRunner.RunAsync("netsh", new[] { "interface", "ipv4", "set", "dnsservers", $"name={adapterName}", "source=dhcp" }, timeoutMs: 4000).ConfigureAwait(false);
+                    await ProcessRunner.RunAsync("ipconfig", new[] { "/flushdns" }, timeoutMs: 4000).ConfigureAwait(false);
                 });
 
                 return (true, $"✓ Restored automatic DHCP DNS on adapter '{adapterName}'.");
@@ -491,28 +556,6 @@ namespace WifiAnalyzerHotspot.Services
             {
                 return (false, 0, null, 0, $"Probe error: {ex.Message}");
             }
-        }
-
-        private static void RunProcess(string filename, string args)
-        {
-            try
-            {
-                using var p = new Process
-                {
-                    StartInfo = new ProcessStartInfo
-                    {
-                        FileName = filename,
-                        Arguments = args,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    }
-                };
-                p.Start();
-                p.WaitForExit(3000);
-            }
-            catch { }
         }
     }
 }

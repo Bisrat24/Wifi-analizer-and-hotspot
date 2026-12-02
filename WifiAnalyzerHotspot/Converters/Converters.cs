@@ -6,6 +6,26 @@ using System.Windows.Media;
 
 namespace WifiAnalyzerHotspot.Converters
 {
+    internal static class FrozenBrushes
+    {
+        public static readonly SolidColorBrush DefaultTabFallback = Freeze(Color.FromRgb(0x1F, 0x24, 0x33));
+        public static readonly SolidColorBrush ActiveTabBg = Freeze(Color.FromArgb(50, 0, 229, 255));
+        public static readonly SolidColorBrush InactiveTabBg = Freeze(Color.FromRgb(0x14, 0x17, 0x22));
+        public static readonly SolidColorBrush Cyan = Freeze(Color.FromRgb(0x00, 0xE5, 0xFF));
+        public static readonly SolidColorBrush Green = Freeze(Color.FromRgb(0x00, 0xE6, 0x76));
+        public static readonly SolidColorBrush Yellow = Freeze(Color.FromRgb(0xFF, 0xEA, 0x00));
+        public static readonly SolidColorBrush Red = Freeze(Color.FromRgb(0xFF, 0x52, 0x52));
+        public static readonly SolidColorBrush BandInactiveBg = Freeze(Color.FromRgb(0x1E, 0x23, 0x33));
+        public static readonly SolidColorBrush DarkText = Freeze(Color.FromRgb(0x0C, 0x0E, 0x14));
+
+        private static SolidColorBrush Freeze(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+    }
+
     public class TabVisibilityConverter : IValueConverter
     {
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
@@ -23,11 +43,9 @@ namespace WifiAnalyzerHotspot.Converters
     {
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
-            if (value == null || parameter == null) return new SolidColorBrush(Color.FromRgb(0x1F, 0x24, 0x33));
+            if (value == null || parameter == null) return FrozenBrushes.DefaultTabFallback;
             bool isActive = value.ToString()!.Equals(parameter.ToString(), StringComparison.OrdinalIgnoreCase);
-            return isActive
-                ? new SolidColorBrush(Color.FromArgb(50, 0, 229, 255))
-                : new SolidColorBrush(Color.FromRgb(0x14, 0x17, 0x22));
+            return isActive ? FrozenBrushes.ActiveTabBg : FrozenBrushes.InactiveTabBg;
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
@@ -39,9 +57,7 @@ namespace WifiAnalyzerHotspot.Converters
         {
             if (value == null || parameter == null) return Brushes.Transparent;
             bool isActive = value.ToString()!.Equals(parameter.ToString(), StringComparison.OrdinalIgnoreCase);
-            return isActive
-                ? new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF))
-                : Brushes.Transparent;
+            return isActive ? FrozenBrushes.Cyan : Brushes.Transparent;
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
@@ -53,10 +69,10 @@ namespace WifiAnalyzerHotspot.Converters
         {
             if (value is int signal)
             {
-                if (signal >= 75) return new SolidColorBrush(Color.FromRgb(0x00, 0xE6, 0x76)); // Green
-                if (signal >= 50) return new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF)); // Cyan
-                if (signal >= 30) return new SolidColorBrush(Color.FromRgb(0xFF, 0xEA, 0x00)); // Yellow
-                return new SolidColorBrush(Color.FromRgb(0xFF, 0x52, 0x52)); // Red
+                if (signal >= 75) return FrozenBrushes.Green;
+                if (signal >= 50) return FrozenBrushes.Cyan;
+                if (signal >= 30) return FrozenBrushes.Yellow;
+                return FrozenBrushes.Red;
             }
             return Brushes.Gray;
         }
@@ -68,11 +84,9 @@ namespace WifiAnalyzerHotspot.Converters
     {
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
-            if (value == null || parameter == null) return new SolidColorBrush(Color.FromRgb(0x1E, 0x23, 0x33));
+            if (value == null || parameter == null) return FrozenBrushes.BandInactiveBg;
             bool isSelected = value.ToString()!.Equals(parameter.ToString(), StringComparison.OrdinalIgnoreCase);
-            return isSelected
-                ? new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF))
-                : new SolidColorBrush(Color.FromRgb(0x1E, 0x23, 0x33));
+            return isSelected ? FrozenBrushes.Cyan : FrozenBrushes.BandInactiveBg;
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
@@ -84,9 +98,7 @@ namespace WifiAnalyzerHotspot.Converters
         {
             if (value == null || parameter == null) return Brushes.White;
             bool isSelected = value.ToString()!.Equals(parameter.ToString(), StringComparison.OrdinalIgnoreCase);
-            return isSelected
-                ? new SolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x14))
-                : Brushes.White;
+            return isSelected ? FrozenBrushes.DarkText : Brushes.White;
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
@@ -100,9 +112,9 @@ namespace WifiAnalyzerHotspot.Converters
             {
                 return state switch
                 {
-                    Models.HotspotState.On => new SolidColorBrush(Color.FromRgb(0x00, 0xE6, 0x76)),
-                    Models.HotspotState.InTransition => new SolidColorBrush(Color.FromRgb(0xFF, 0xEA, 0x00)),
-                    _ => new SolidColorBrush(Color.FromRgb(0xFF, 0x52, 0x52))
+                    Models.HotspotState.On => FrozenBrushes.Green,
+                    Models.HotspotState.InTransition => FrozenBrushes.Yellow,
+                    _ => FrozenBrushes.Red
                 };
             }
             return Brushes.Gray;

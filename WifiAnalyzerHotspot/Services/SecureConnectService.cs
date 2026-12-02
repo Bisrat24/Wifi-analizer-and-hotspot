@@ -28,6 +28,7 @@ namespace WifiAnalyzerHotspot.Services
             {
                 try
                 {
+                    LegacyAdapterBoosterService.PreservePowerForSecureConnect = enable;
                     if (enable)
                     {
                         if (IsWifiConnected()) ApplySafeAdapterPowerMode();
@@ -149,50 +150,66 @@ foreach ($a in $wifi) {
         /// <summary>
         /// Builds the WLAN profile XML used for a temporary, non-persisted connection.
         /// </summary>
-        internal static string BuildProfileXml(string ssid, string password, string authType, string encType)
+        internal static string BuildProfileXml(string ssid, string password, string authType, string encType, bool isHidden = false)
         {
-            string result = BuildProfileXmlCore(ssid, password, authType, encType);
+            string result = BuildProfileXmlCore(ssid, password, authType, encType, isHidden);
             NativeWlanService.LogProfileXml(result);
             return result;
         }
 
-        private static string BuildProfileXmlCore(string ssid, string password, string authType, string encType)
+        private static string BuildProfileXmlCore(string ssid, string password, string authType, string encType, bool isHidden = false)
         {
-            bool requestedOpen = authType.Equals("Open", StringComparison.OrdinalIgnoreCase);
-            bool isOpen = requestedOpen || string.IsNullOrWhiteSpace(password);
+            bool isOwe = authType.Contains("OWE", StringComparison.OrdinalIgnoreCase) ||
+                         authType.Contains("Enhanced Open", StringComparison.OrdinalIgnoreCase);
+            bool requestedOpen = authType.Equals("Open", StringComparison.OrdinalIgnoreCase) ||
+                                 authType.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                                 isOwe;
             if (!requestedOpen && string.IsNullOrWhiteSpace(password))
                 throw new ArgumentException("A security key is required for this network.");
+            bool isPasswordless = requestedOpen || string.IsNullOrWhiteSpace(password);
 
-            string xmlAuth = "WPA2PSK", xmlEnc = "AES";
-            if (authType.Contains("WPA3", StringComparison.OrdinalIgnoreCase))
+            string xmlAuth = "WPA2PSK", xmlEnc = encType.Contains("TKIP", StringComparison.OrdinalIgnoreCase) ? "TKIP" : "AES";
+            if (isOwe)
             {
-                xmlAuth = "WPA3SAE";
+                xmlAuth = "OWE";
+                xmlEnc = "none";
             }
-            else if (authType.Contains("WPA2", StringComparison.OrdinalIgnoreCase))
-            {
-                xmlEnc = encType.Contains("TKIP", StringComparison.OrdinalIgnoreCase) ? "TKIP" : "AES";
-            }
-            else if (isOpen)
+            else if (isPasswordless)
             {
                 xmlAuth = "open";
                 xmlEnc = "none";
             }
+            else if (authType.Contains("WPA3", StringComparison.OrdinalIgnoreCase) ||
+                     authType.Contains("SAE", StringComparison.OrdinalIgnoreCase))
+            {
+                xmlAuth = "WPA3SAE";
+                xmlEnc = "AES";
+            }
+            else if (authType.Contains("WPA2", StringComparison.OrdinalIgnoreCase))
+            {
+                xmlAuth = "WPA2PSK";
+            }
+            else if (authType.Contains("WPA", StringComparison.OrdinalIgnoreCase))
+            {
+                xmlAuth = "WPAPSK";
+            }
 
             string name = SecurityElement.Escape(ssid);
+            string nonBroadcast = isHidden ? "<nonBroadcast>true</nonBroadcast>" : string.Empty;
             string transition = xmlAuth == "WPA3SAE"
                 ? "<transitionMode xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v4\">true</transitionMode>"
                 : string.Empty;
-            if (isOpen)
+            if (isPasswordless)
             {
                 return $@"<?xml version=""1.0""?>
 <WLANProfile xmlns=""http://www.microsoft.com/networking/WLAN/profile/v1"">
     <name>{name}</name>
-    <SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig>
+    <SSIDConfig><SSID><name>{name}</name></SSID>{nonBroadcast}</SSIDConfig>
     <connectionType>ESS</connectionType>
     <connectionMode>auto</connectionMode>
     <autoSwitch>false</autoSwitch>
     <MSM><security><authEncryption>
-        <authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX>
+        <authentication>{xmlAuth}</authentication><encryption>{xmlEnc}</encryption><useOneX>false</useOneX>
     </authEncryption></security></MSM>
 </WLANProfile>";
             }
@@ -200,7 +217,7 @@ foreach ($a in $wifi) {
             return $@"<?xml version=""1.0""?>
 <WLANProfile xmlns=""http://www.microsoft.com/networking/WLAN/profile/v1"">
     <name>{name}</name>
-    <SSIDConfig><SSID><name>{name}</name></SSID></SSIDConfig>
+    <SSIDConfig><SSID><name>{name}</name></SSID>{nonBroadcast}</SSIDConfig>
     <connectionType>ESS</connectionType>
     <connectionMode>auto</connectionMode>
     <autoSwitch>false</autoSwitch>
@@ -294,7 +311,7 @@ foreach ($a in $wifi) {
 
             try
             {
-                string xml = BuildProfileXml(profile.Ssid, profile.Password, profile.AuthType, profile.Encryption);
+                string xml = BuildProfileXml(profile.Ssid, profile.Password, profile.AuthType, profile.Encryption, profile.IsHidden);
                 var result = await NativeWlanService.ConnectWithTemporaryProfileAsync(xml, profile.Ssid, adapterName);
                 if (result.success)
                 {

@@ -1,6 +1,23 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.7.9)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.8.0)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.8.0: Deep Stability, WinRT Speed, Full-Stack Refinement & Accuracy
+
+- **Security & State Hardening:**
+  - Unmanaged DPAPI buffer scrubbing (`DpapiSecret`), XML `<keyMaterial>[REDACTED]</keyMaterial>` log masking, `.bak` backup rollback protection in `SecureConnectProfileStore`, snapshot-locked `SystemRestoreService`, and isolated modal `Clone`/`Copy`/`Reset` staging in `AppSettingsModel`.
+  - Eliminated Settings save storms via `Stabilizer.PropertyChanged` allowlist gating, debounced saves, and duplicate XAML checkbox command cleanup.
+- **RF Analyzer, Channel Bonding & Speed Test Precision:**
+  - Full 20/40/80/160/320 MHz channel bonding overlap analysis on 5 GHz & 6 GHz, non-DFS SoftAP steering preference, DPI-aware `SpectrumCanvas` & `RssiTimelineCanvas`, and unified adapter IP/DNS/DHCP/Gateway telemetry.
+  - Refined `SpeedTestService` (single fastest server ping/jitter, `≥10 MB` payloads, streaming upload progress), `SpeedGauge` dynamic up-to-1000 scaling, IPv4+IPv6 `NetworkMonitorService` (excluding virtual Hotspot/VPN adapters), and off-UI live jitter sampling with rolling 300-packet RTT histogram & Reset.
+- **In-Process WinRT Hotspot, NetQoS & Zero-Latency DNS:**
+  - Replaced heavy PowerShell Hotspot lifecycle calls with in-process WinRT `NetworkOperatorTetheringManager`, propagated dynamic `DetectOptimalIcsSubnet()` across NetQoS, Firewall Guest Isolation, DNS Cache, and ARP probing, and combined client QoS caps with 802.1p/DSCP priority tags cleanly.
+  - Upgraded `QrCodeService` to QR Versions 1–10 with 8-mask penalty evaluation, hardened `HotspotDnsCacheService` (exclusive port 53, `TTL=0` skip, EDNS isolation), and added full registry/AutoTuning backup & restore to `LegacyAdapterBoosterService` & `TcpGamingOptimizer`.
+- **Connection Stabilizer, Secure Connect & Polished Dark Tray UX:**
+  - Added full `OWE` / `WPA-Personal` / `TKIP` / hidden `<nonBroadcast>` WLAN profile support, strength-before-distinct network dedupe, Saved Profiles & Auto-Roaming UI in `SecureConnectWindow`, and 2-sample dwell + success-gated cooldown in `CheckSmartAutoRoamingAsync`.
+  - Wired Windows DoH (`netsh dns add encryption`), Proxy auth credentials, `MinimizeToTrayOnClose`, silent `--minimized` startup, cross-privilege `WM_SHOWME`, global dark `ComboBox` templates, frozen converter brushes, and tray Hotspot toggle/tooltip telemetry.
 
 ---
 

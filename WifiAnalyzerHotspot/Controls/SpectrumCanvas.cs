@@ -24,6 +24,19 @@ namespace WifiAnalyzerHotspot.Controls
                 typeof(SpectrumCanvas),
                 new FrameworkPropertyMetadata("2.4 GHz", FrameworkPropertyMetadataOptions.AffectsRender));
 
+        public static readonly DependencyProperty DataRevisionProperty =
+            DependencyProperty.Register(
+                nameof(DataRevision),
+                typeof(int),
+                typeof(SpectrumCanvas),
+                new FrameworkPropertyMetadata(0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+        public int DataRevision
+        {
+            get => (int)GetValue(DataRevisionProperty);
+            set => SetValue(DataRevisionProperty, value);
+        }
+
         private static void OnNetworksPropertyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             if (d is SpectrumCanvas canvas)
@@ -47,7 +60,16 @@ namespace WifiAnalyzerHotspot.Controls
 
         public SpectrumCanvas()
         {
-            Loaded += (s, e) => InvalidateVisual();
+            ClipToBounds = true;
+            Loaded += (s, e) =>
+            {
+                if (Networks is System.Collections.Specialized.INotifyCollectionChanged col)
+                {
+                    col.CollectionChanged -= OnCollectionChanged;
+                    col.CollectionChanged += OnCollectionChanged;
+                }
+                InvalidateVisual();
+            };
             Unloaded += (s, e) =>
             {
                 if (Networks is System.Collections.Specialized.INotifyCollectionChanged col)
@@ -117,6 +139,9 @@ namespace WifiAnalyzerHotspot.Controls
 
             if (w < 120 || h < 120) return;
 
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            if (dpi <= 0) dpi = 1.0;
+
             // Margins
             double leftMargin = 55;
             double rightMargin = 25;
@@ -147,7 +172,7 @@ namespace WifiAnalyzerHotspot.Controls
                     FontNormal,
                     11,
                     TextBrush,
-                    1.25);
+                    dpi);
 
                 dc.DrawText(label, new Point(leftMargin - label.Width - 8, y - (label.Height / 2)));
             }
@@ -199,7 +224,7 @@ namespace WifiAnalyzerHotspot.Controls
                     isPrimary ? FontBold : FontNormal,
                     is24G ? 11 : 9,
                     chBrush,
-                    1.25);
+                    dpi);
 
                 dc.DrawText(chText, new Point(x - (chText.Width / 2), topMargin + graphH + 8));
             }
@@ -217,6 +242,50 @@ namespace WifiAnalyzerHotspot.Controls
 
             double baseY = topMargin + graphH;
 
+            // Helper: map primary 20 MHz channel to visual bonded center channel on 5 GHz / 6 GHz
+            static double GetVisualCenterChannel(int ch, int widthMHz, bool is5GMode, bool is6GMode)
+            {
+                if (is5GMode)
+                {
+                    if (widthMHz >= 160)
+                    {
+                        if (ch >= 36 && ch <= 64) return 50.0;
+                        if (ch >= 100 && ch <= 128) return 114.0;
+                    }
+                    if (widthMHz >= 80)
+                    {
+                        if (ch >= 36 && ch <= 48) return 42.0;
+                        if (ch >= 52 && ch <= 64) return 58.0;
+                        if (ch >= 100 && ch <= 112) return 106.0;
+                        if (ch >= 116 && ch <= 128) return 122.0;
+                        if (ch >= 132 && ch <= 144) return 138.0;
+                        if (ch >= 149 && ch <= 161) return 155.0;
+                    }
+                    if (widthMHz >= 40)
+                    {
+                        if (ch >= 36 && ch <= 40) return 38.0;
+                        if (ch >= 44 && ch <= 48) return 46.0;
+                        if (ch >= 52 && ch <= 56) return 54.0;
+                        if (ch >= 60 && ch <= 64) return 62.0;
+                        if (ch >= 100 && ch <= 104) return 102.0;
+                        if (ch >= 108 && ch <= 112) return 110.0;
+                        if (ch >= 116 && ch <= 120) return 118.0;
+                        if (ch >= 124 && ch <= 128) return 126.0;
+                        if (ch >= 132 && ch <= 136) return 134.0;
+                        if (ch >= 140 && ch <= 144) return 142.0;
+                        if (ch >= 149 && ch <= 153) return 151.0;
+                        if (ch >= 157 && ch <= 161) return 159.0;
+                    }
+                }
+                else if (is6GMode && widthMHz >= 40)
+                {
+                    int span = widthMHz >= 320 ? 64 : widthMHz >= 160 ? 32 : widthMHz >= 80 ? 16 : 8;
+                    int blockIdx = Math.Max(0, (ch - 1) / span);
+                    return (blockIdx * span) + 1 + ((span - 4) / 2.0);
+                }
+                return ch;
+            }
+
             // 1. FIRST PASS: Draw OFDM spectral curve geometries and peak dots
             foreach (var net in visibleNetworks)
             {
@@ -224,7 +293,8 @@ namespace WifiAnalyzerHotspot.Controls
                 double peakRatio = (rssiClamped - minDbm) / (maxDbm - minDbm);
                 double peakY = baseY - (peakRatio * graphH);
 
-                double centerX = channelToX(net.Channel);
+                double centerCh = GetVisualCenterChannel(net.Channel, net.ChannelWidthMHz, is5G, is6G);
+                double centerX = channelToX(centerCh);
 
                 // Channel width span in channel units
                 double chWidthSpan = is24G
@@ -234,8 +304,8 @@ namespace WifiAnalyzerHotspot.Controls
                         : (net.ChannelWidthMHz >= 160 ? 32.0 : net.ChannelWidthMHz >= 80 ? 16.0 : net.ChannelWidthMHz >= 40 ? 8.0 : 4.0);
 
                 // Raw (unclamped) curve extents
-                double rawLeftX  = channelToX(net.Channel - (chWidthSpan / 2.0));
-                double rawRightX = channelToX(net.Channel + (chWidthSpan / 2.0));
+                double rawLeftX  = channelToX(centerCh - (chWidthSpan / 2.0));
+                double rawRightX = channelToX(centerCh + (chWidthSpan / 2.0));
 
                 // Clamp to the visible graph area so no geometry bleeds beyond the axis borders
                 double leftX  = Math.Max(rawLeftX,  graphLeft);
@@ -308,7 +378,8 @@ namespace WifiAnalyzerHotspot.Controls
                 double rssiClamped = Math.Clamp((double)net.Rssi, minDbm, maxDbm);
                 double peakRatio = (rssiClamped - minDbm) / (maxDbm - minDbm);
                 double peakY = baseY - (peakRatio * graphH);
-                double centerX = channelToX(net.Channel);
+                double centerCh = GetVisualCenterChannel(net.Channel, net.ChannelWidthMHz, is5G, is6G);
+                double centerX = channelToX(centerCh);
 
                 string labelText = $"{net.DisplayName} ({net.Rssi} dBm)";
                 if (net.IsConnected) labelText = "★ " + labelText;
@@ -329,14 +400,14 @@ namespace WifiAnalyzerHotspot.Controls
                     FontBold,
                     10.5,
                     textBrush,
-                    1.25);
+                    dpi);
 
                 double badgeW = tagText.Width + 14;
                 double badgeH = tagText.Height + 6;
 
-                // Candidate search for collision avoidance
+                // Candidate search for collision avoidance (clamped strictly inside canvas)
                 double idealX = Math.Clamp(centerX - (badgeW / 2.0), leftMargin + 2, w - rightMargin - badgeW - 2);
-                double idealY = peakY - badgeH - 6;
+                double idealY = Math.Max(topMargin, peakY - badgeH - 6);
 
                 // Generate candidate slots (stagger upward, then sideways)
                 var candidateSlots = new List<Rect>();
@@ -398,11 +469,11 @@ namespace WifiAnalyzerHotspot.Controls
                     }
                 }
 
-                // If all candidates overlap (extremely crowded channel), offset by small index delta
+                // If all candidates overlap (extremely crowded channel), offset within bounds
                 if (!foundClean)
                 {
                     int placedCountOnSameCh = placedBadgeRects.Count(r => Math.Abs(r.X + (r.Width / 2) - centerX) < 30);
-                    double forcedY = idealY - (placedCountOnSameCh * (badgeH + 4));
+                    double forcedY = Math.Max(topMargin, idealY - (placedCountOnSameCh * (badgeH + 4)));
                     chosenRect = new Rect(idealX, forcedY, badgeW, badgeH);
                 }
 
@@ -449,7 +520,7 @@ namespace WifiAnalyzerHotspot.Controls
                 FontBold,
                 13,
                 TitleBrush,
-                1.25);
+                dpi);
             dc.DrawText(titleText, new Point(leftMargin, 11));
 
             string subCount = visibleNetworks.Count > 0
@@ -462,7 +533,7 @@ namespace WifiAnalyzerHotspot.Controls
                 FontNormal,
                 11,
                 SubtitleBrush,
-                1.25);
+                dpi);
             dc.DrawText(subText, new Point(leftMargin + titleText.Width + 14, 13));
         }
     }

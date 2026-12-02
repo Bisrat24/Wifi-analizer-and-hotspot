@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.7.9)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.0)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="v1.7.9" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.8.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                 </StackPanel>
                             </StackPanel>
@@ -195,7 +195,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="WiFi Analyzer &amp; Hotspot Pro v1.7.9">
+                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.0)'}">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -671,7 +671,7 @@
                 <Grid Grid.Row="1" Margin="0,0,0,12">
                     <Border Style="{StaticResource CardBorder}" Padding="8"
                             Visibility="{Binding AnalyzerViewMode, Converter={StaticResource TabVisConv}, ConverterParameter=Spectrum}">
-                        <controls:SpectrumCanvas Networks="{Binding Networks}" SelectedBand="{Binding SelectedBand}"/>
+                        <controls:SpectrumCanvas Networks="{Binding FilteredNetworks}" SelectedBand="{Binding SelectedBand}" DataRevision="{Binding SpectrumRevision}"/>
                     </Border>
                     <Border Style="{StaticResource CardBorder}" Padding="8"
                             Visibility="{Binding AnalyzerViewMode, Converter={StaticResource TabVisConv}, ConverterParameter=Timeline}">
@@ -828,13 +828,13 @@
                                     <DataGridTemplateColumn Header="SCORE" Width="150">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid VerticalAlignment="Center" Margin="4,0">
-                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
-                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0"/>
-                                                    <TextBlock Text="{Binding Score, StringFormat='{}{0}/100'}"
+                                                <DockPanel VerticalAlignment="Center" Margin="6,0" LastChildFill="True">
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Score, StringFormat='{}{0}/100'}"
                                                                FontSize="10" FontWeight="Bold" Foreground="#FFFFFF"
-                                                               HorizontalAlignment="Right" Margin="0,-18,0,0"/>
-                                                </Grid>
+                                                               Width="42" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
+                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0" VerticalAlignment="Center"/>
+                                                </DockPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -883,13 +883,13 @@
                                     <DataGridTemplateColumn Header="SCORE" Width="150">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid VerticalAlignment="Center" Margin="4,0">
-                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
-                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0"/>
-                                                    <TextBlock Text="{Binding Score, StringFormat='{}{0}/100'}"
+                                                <DockPanel VerticalAlignment="Center" Margin="6,0" LastChildFill="True">
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Score, StringFormat='{}{0}/100'}"
                                                                FontSize="10" FontWeight="Bold" Foreground="#FFFFFF"
-                                                               HorizontalAlignment="Right" Margin="0,-18,0,0"/>
-                                                </Grid>
+                                                               Width="42" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
+                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0" VerticalAlignment="Center"/>
+                                                </DockPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -937,13 +937,13 @@
                                     <DataGridTemplateColumn Header="SCORE" Width="150">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid VerticalAlignment="Center" Margin="4,0">
-                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
-                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0"/>
-                                                    <TextBlock Text="{Binding Score, StringFormat='{}{0}/100'}"
+                                                <DockPanel VerticalAlignment="Center" Margin="6,0" LastChildFill="True">
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Score, StringFormat='{}{0}/100'}"
                                                                FontSize="10" FontWeight="Bold" Foreground="#FFFFFF"
-                                                               HorizontalAlignment="Right" Margin="0,-18,0,0"/>
-                                                </Grid>
+                                                               Width="42" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                                    <ProgressBar Height="8" Maximum="100" Value="{Binding Score}"
+                                                                 Foreground="{Binding BadgeBrush}" Background="#252C42" BorderThickness="0" VerticalAlignment="Center"/>
+                                                </DockPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -1108,7 +1108,7 @@
                             <DockPanel Grid.Row="0" Margin="0,0,0,16" LastChildFill="False">
                                 <StackPanel DockPanel.Dock="Left">
                                     <TextBlock Text="REAL-TIME NETWORK TRAFFIC" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF"/>
-                                    <TextBlock Text="Live throughput of active wireless network adapter" FontSize="11" Foreground="#7C88A8"/>
+                                    <TextBlock Text="Live physical adapter throughput (IPv4 &amp; IPv6, excluding virtual bridges)" FontSize="11" Foreground="#7C88A8"/>
                                 </StackPanel>
                                 <Border DockPanel.Dock="Right" Background="#1D273B" CornerRadius="4" Padding="8,4">
                                     <TextBlock Text="LIVE MONITOR" FontSize="10" FontWeight="Bold" Foreground="#00E676"/>
@@ -1151,9 +1151,15 @@
                                                 <TextBlock Text="{Binding LiveJitter.StatusDetail}" FontSize="9" Foreground="#7C88A8" Margin="0,1,0,0"/>
                                             </StackPanel>
                                         </StackPanel>
-                                        <Border DockPanel.Dock="Right" Background="#182438" CornerRadius="4" Padding="8,3" BorderBrush="{Binding LiveJitter.QualityBrush}" BorderThickness="1">
-                                            <TextBlock Text="{Binding LiveJitter.QualityRating}" FontSize="9" FontWeight="Bold" Foreground="{Binding LiveJitter.QualityBrush}"/>
-                                        </Border>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Command="{Binding ResetLiveJitterCommand}" Style="{StaticResource ModernBtn}"
+                                                    Height="22" Padding="7,1" FontSize="10" Margin="0,0,6,0" ToolTip="Reset Jitter &amp; RTT histogram samples">
+                                                <TextBlock Text="↺ Reset" FontSize="9.5"/>
+                                            </Button>
+                                            <Border Background="#182438" CornerRadius="4" Padding="8,3" BorderBrush="{Binding LiveJitter.QualityBrush}" BorderThickness="1">
+                                                <TextBlock Text="{Binding LiveJitter.QualityRating}" FontSize="9" FontWeight="Bold" Foreground="{Binding LiveJitter.QualityBrush}"/>
+                                            </Border>
+                                        </StackPanel>
                                     </DockPanel>
 
                                     <!-- Quick Jitter Metrics Tiles -->
@@ -1205,6 +1211,7 @@
                                             <StackPanel HorizontalAlignment="Center">
                                                 <TextBlock Text="LOSS / TARGET" FontSize="9" FontWeight="Bold" Foreground="#7C88A8" HorizontalAlignment="Center"/>
                                                 <TextBlock Text="{Binding LiveJitter.PacketLossPercent, StringFormat='{}{0:F1}% Loss'}" FontSize="13" FontWeight="Bold" Foreground="#00E676" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                                <TextBlock Text="{Binding LiveJitter.TargetGateway}" FontSize="9" Foreground="#7C88A8" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
                                         </Border>
                                     </Grid>
@@ -2188,7 +2195,7 @@
                                             <TextBlock Text="Toggle Max Power" FontSize="11" FontWeight="SemiBold"/>
                                         </StackPanel>
                                     </Button>
-                                    <CheckBox IsChecked="{Binding Hotspot.IsForceMaxWifiPowerEnabled}" Command="{Binding ToggleMaxWifiPowerCommand}"
+                                    <CheckBox IsChecked="{Binding Hotspot.IsForceMaxWifiPowerEnabled}"
                                               Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
                                         <StackPanel Orientation="Vertical" Margin="4,0,0,0">
                                             <StackPanel Orientation="Horizontal">
@@ -2214,7 +2221,7 @@
                                             <TextBlock Text="Toggle Accelerator" FontSize="11" FontWeight="SemiBold"/>
                                         </StackPanel>
                                     </Button>
-                                    <CheckBox IsChecked="{Binding Hotspot.IsLegacyAdapterBoostEnabled}" Command="{Binding ToggleLegacyAdapterBoostCommand}"
+                                    <CheckBox IsChecked="{Binding Hotspot.IsLegacyAdapterBoostEnabled}"
                                               Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
                                         <StackPanel Orientation="Vertical" Margin="4,0,0,0">
                                             <StackPanel Orientation="Horizontal">
@@ -2379,13 +2386,16 @@
                         <!-- Adapter Card -->
                         <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
                             <StackPanel>
-                                <TextBlock Text="WIRELESS ADAPTER SPECIFICATIONS" FontSize="14" FontWeight="Bold" Foreground="#00E5FF" Margin="0,0,0,12"/>
+                                <TextBlock Text="NETWORK ADAPTER SPECIFICATIONS" FontSize="14" FontWeight="Bold" Foreground="#00E5FF" Margin="0,0,0,12"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="160"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
+                                        <RowDefinition Height="28"/>
+                                        <RowDefinition Height="28"/>
+                                        <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
@@ -2402,11 +2412,22 @@
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="MAC Address:" Foreground="#8F9EBC"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding ConnectedInterface.Mac}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
 
-                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Local IPv4 Address:" Foreground="#8F9EBC"/>
-                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConnectedInterface.Ipv4}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Local IPv4 / Subnet:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" FontWeight="SemiBold" Foreground="#FFFFFF">
+                                        <Run Text="{Binding ConnectedInterface.Ipv4}"/><Run Text="  ("/><Run Text="{Binding ConnectedInterface.SubnetMask}"/><Run Text=")"/>
+                                    </TextBlock>
 
                                     <TextBlock Grid.Row="4" Grid.Column="0" Text="Default Gateway:" Foreground="#8F9EBC"/>
                                     <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ConnectedInterface.Gateway}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="DNS Servers:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding ConnectedInterface.DnsServers}" FontWeight="SemiBold" Foreground="#00E5FF"/>
+
+                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="IP Assignment:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding ConnectedInterface.DhcpStatus}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+
+                                    <TextBlock Grid.Row="7" Grid.Column="0" Text="Security / Auth:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding ConnectedInterface.Auth}" FontWeight="SemiBold" Foreground="#00E676"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -2414,13 +2435,14 @@
                         <!-- Link & Signal Quality Card -->
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
-                                <TextBlock Text="ACTIVE WI-FI LINK QUALITY" FontSize="14" FontWeight="Bold" Foreground="#00E676" Margin="0,0,0,12"/>
+                                <TextBlock Text="ACTIVE LINK &amp; SIGNAL QUALITY" FontSize="14" FontWeight="Bold" Foreground="#00E676" Margin="0,0,0,12"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="160"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
+                                        <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
                                         <RowDefinition Height="28"/>
@@ -2436,18 +2458,19 @@
                                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ConnectedInterface.Bssid}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
 
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="Channel &amp; Band:" Foreground="#8F9EBC"/>
-                                    <TextBlock Grid.Row="2" Grid.Column="1" FontWeight="SemiBold" Foreground="#00E5FF">
-                                        <Run Text="Channel "/><Run Text="{Binding ConnectedInterface.Channel}"/><Run Text=" ("/><Run Text="{Binding ConnectedInterface.Band}"/><Run Text=")"/>
-                                    </TextBlock>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding ConnectedInterface.ChannelBandSummary}" FontWeight="SemiBold" Foreground="#00E5FF"/>
 
-                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Radio Standard:" Foreground="#8F9EBC"/>
-                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConnectedInterface.RadioType}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="Signal Strength:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ConnectedInterface.SignalSummary}" FontWeight="SemiBold" Foreground="#00E676"/>
 
-                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Receive Link Rate:" Foreground="#8F9EBC"/>
-                                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ConnectedInterface.RxRateMbps, StringFormat='{}{0} Mbps'}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="Radio Standard:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding ConnectedInterface.RadioType}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
 
-                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Transmit Link Rate:" Foreground="#8F9EBC"/>
-                                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding ConnectedInterface.TxRateMbps, StringFormat='{}{0} Mbps'}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="Receive Link Rate:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding ConnectedInterface.RxRateMbps, StringFormat='{}{0} Mbps'}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+
+                                    <TextBlock Grid.Row="6" Grid.Column="0" Text="Transmit Link Rate:" Foreground="#8F9EBC"/>
+                                    <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding ConnectedInterface.TxRateMbps, StringFormat='{}{0} Mbps'}" FontWeight="SemiBold" Foreground="#FFFFFF"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -3407,7 +3430,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="DoH Provider:" VerticalAlignment="Center" Foreground="#A2B1CD" FontSize="12"/>
                                         <ComboBox Grid.Column="1" SelectedValue="{Binding Settings.SelectedDnsProvider}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5">
+                                                  Background="#1E2333" Foreground="#E2E8F0" FontSize="12" Padding="8,5">
                                             <ComboBoxItem Content="Cloudflare (1.1.1.1)"/>
                                             <ComboBoxItem Content="Google Public DNS (8.8.8.8)"/>
                                             <ComboBoxItem Content="Quad9 Secure DNS (9.9.9.9)"/>
@@ -3531,7 +3554,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Proxy Routing Mode:" VerticalAlignment="Center" Foreground="#A2B1CD" FontSize="12"/>
                                         <ComboBox Grid.Column="1" SelectedValue="{Binding Settings.ProxyType}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5">
+                                                  Background="#1E2333" Foreground="#E2E8F0" FontSize="12" Padding="8,5">
                                             <ComboBoxItem Content="System Proxy"/>
                                             <ComboBoxItem Content="Manual Proxy"/>
                                         </ComboBox>
@@ -3540,6 +3563,7 @@
                                     <!-- Manual Proxy Settings (Visible when Manual Proxy is selected) -->
                                     <Grid Margin="0,0,0,10" Visibility="{Binding Settings.IsManualProxySelected, Converter={StaticResource BoolVisConv}}">
                                         <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
@@ -3555,7 +3579,15 @@
                                         <TextBox Grid.Row="0" Grid.Column="2" Style="{StaticResource ModernTextBox}" Text="{Binding Settings.ProxyPort, UpdateSourceTrigger=PropertyChanged}"
                                                  FontSize="12" Padding="8,5"/>
 
-                                        <CheckBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" IsChecked="{Binding Settings.ProxyBypassLocal}"
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Proxy Auth (Optional):" VerticalAlignment="Center" Foreground="#A2B1CD" FontSize="12" Margin="0,8,0,0"/>
+                                        <TextBox Grid.Row="1" Grid.Column="1" Style="{StaticResource ModernTextBox}" Text="{Binding Settings.ProxyUsername, UpdateSourceTrigger=PropertyChanged}"
+                                                 FontSize="12" Padding="8,5" Margin="0,8,8,0" ToolTip="Proxy username (optional)"/>
+                                        <PasswordBox Grid.Row="1" Grid.Column="2" Style="{StaticResource ModernPasswordBox}" Margin="0,8,0,0" Padding="8,5" FontSize="12"
+                                                     controls:PasswordBoxHelper.BoundPassword="{Binding Settings.ProxyPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     controls:PasswordBoxHelper.UpdateOnPasswordChanged="True"
+                                                     ToolTip="Proxy password (optional, DPAPI encrypted)"/>
+
+                                        <CheckBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" IsChecked="{Binding Settings.ProxyBypassLocal}"
                                                   Content="Bypass proxy for local addresses (192.168.*, localhost)" Foreground="#A2B1CD" FontSize="11" Margin="0,6,0,0" Cursor="Hand"/>
                                     </Grid>
 
@@ -3611,6 +3643,7 @@
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto"/>
                                             <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
 
                                         <CheckBox Grid.Row="0" Grid.Column="0" IsChecked="{Binding Settings.StartWithWindows}"
@@ -3621,10 +3654,13 @@
                                                   Content="Start Minimized to System Tray" FontWeight="SemiBold" Foreground="#A2B1CD" Margin="0,0,0,8" Cursor="Hand"/>
 
                                         <CheckBox Grid.Row="1" Grid.Column="0" IsChecked="{Binding Settings.AutoStartHotspotOnLaunch}"
-                                                  Content="Auto-Start Hotspot on Launch" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,10,0" Cursor="Hand"/>
+                                                  Content="Auto-Start Hotspot on Launch" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,10,8" Cursor="Hand"/>
 
                                         <CheckBox Grid.Row="1" Grid.Column="1" IsChecked="{Binding Settings.AutoStartStabilizerOnLaunch}"
-                                                  Content="Auto-Start Stabilizer Keep-Alive" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,0" Cursor="Hand"/>
+                                                  Content="Auto-Start Stabilizer Keep-Alive" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,8" Cursor="Hand"/>
+
+                                        <CheckBox Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" IsChecked="{Binding Settings.MinimizeToTrayOnClose}"
+                                                  Content="Minimize to System Tray when closing window (keeps 24/7 Hotspot running)" FontWeight="SemiBold" Foreground="#00E5FF" Margin="0,0,0,0" Cursor="Hand"/>
                                     </Grid>
 
                                     <Border Background="#10131E" CornerRadius="6" Padding="10,6" Margin="0,6,0,0">

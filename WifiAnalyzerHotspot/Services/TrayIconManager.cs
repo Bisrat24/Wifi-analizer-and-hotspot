@@ -68,14 +68,18 @@ namespace WifiAnalyzerHotspot.Services
 
         private readonly Window _window;
         private IntPtr _hWnd;
+        private HwndSource? _hwndSource;
         private IntPtr _hIcon = IntPtr.Zero;
         private bool _isCreated = false;
         private int _wmTaskbarCreated = 0;
         private System.Windows.Threading.DispatcherTimer? _healthCheckTimer;
         private ContextMenu? _trayMenu;
+        private MenuItem? _hotspotItem;
+        private string _currentTip = "Wi-Fi Analyzer & Hotspot Pro";
 
         public event Action? OnOpenRequested;
         public event Action? OnSecureConnectRequested;
+        public event Action? OnToggleHotspotRequested;
         public event Action? OnExitRequested;
 
         public TrayIconManager(Window window)
@@ -88,8 +92,8 @@ namespace WifiAnalyzerHotspot.Services
             var wih = new WindowInteropHelper(_window);
             _hWnd = wih.EnsureHandle();
 
-            var source = HwndSource.FromHwnd(_hWnd);
-            source?.AddHook(WndProc);
+            _hwndSource = HwndSource.FromHwnd(_hWnd);
+            _hwndSource?.AddHook(WndProc);
 
             // Register TaskbarCreated message to handle Explorer.exe restarts
             try
@@ -148,7 +152,7 @@ namespace WifiAnalyzerHotspot.Services
                 hWnd = _hWnd,
                 uID = 1,
                 uFlags = NIF_TIP,
-                szTip = "Wi-Fi Analyzer & Hotspot Pro"
+                szTip = _currentTip
             };
 
             // NIM_MODIFY returns false if the shell/taskbar lost the icon
@@ -173,13 +177,41 @@ namespace WifiAnalyzerHotspot.Services
                 uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 uCallbackMessage = WM_TRAYICON,
                 hIcon = _hIcon,
-                szTip = "Wi-Fi Analyzer & Hotspot Pro"
+                szTip = _currentTip
             };
 
             _isCreated = Shell_NotifyIcon(NIM_ADD, ref nid);
             if (!_isCreated)
             {
                 // Retry with NIM_MODIFY if it was already registered
+                _isCreated = Shell_NotifyIcon(NIM_MODIFY, ref nid);
+            }
+        }
+
+        public void UpdateStatus(bool hotspotRunning, int clientCount)
+        {
+            if (_hotspotItem != null)
+            {
+                _hotspotItem.Header = hotspotRunning
+                    ? $"🔥 Stop Mobile Hotspot ({clientCount} online)"
+                    : "📡 Start Mobile Hotspot";
+            }
+
+            string tip = hotspotRunning
+                ? $"Wi-Fi Analyzer & Hotspot • Active ({clientCount} client{(clientCount == 1 ? "" : "s")})"
+                : "Wi-Fi Analyzer & Hotspot • Standby";
+            _currentTip = tip.Length > 127 ? tip.Substring(0, 127) : tip;
+
+            if (_isCreated && _hWnd != IntPtr.Zero)
+            {
+                var nid = new NOTIFYICONDATA
+                {
+                    cbSize = Marshal.SizeOf<NOTIFYICONDATA>(),
+                    hWnd = _hWnd,
+                    uID = 1,
+                    uFlags = NIF_TIP,
+                    szTip = _currentTip
+                };
                 Shell_NotifyIcon(NIM_MODIFY, ref nid);
             }
         }
@@ -207,6 +239,7 @@ namespace WifiAnalyzerHotspot.Services
         {
             _trayMenu = new ContextMenu
             {
+                Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint,
                 Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x13, 0x17, 0x24)),
                 BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x23, 0x2C, 0x42)),
                 Foreground = System.Windows.Media.Brushes.White,
@@ -230,6 +263,15 @@ namespace WifiAnalyzerHotspot.Services
             };
             secureItem.Click += (s, e) => OnSecureConnectRequested?.Invoke();
             _trayMenu.Items.Add(secureItem);
+
+            _hotspotItem = new MenuItem
+            {
+                Header = "📡 Start Mobile Hotspot",
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0xEA, 0x00))
+            };
+            _hotspotItem.Click += (s, e) => OnToggleHotspotRequested?.Invoke();
+            _trayMenu.Items.Add(_hotspotItem);
 
             _trayMenu.Items.Add(new Separator());
 
@@ -255,7 +297,7 @@ namespace WifiAnalyzerHotspot.Services
             if (msg == WM_TRAYICON)
             {
                 int mouseMsg = lParam.ToInt32();
-                if (mouseMsg == WM_LBUTTONDBLCLK || mouseMsg == WM_LBUTTONUP)
+                if (mouseMsg == WM_LBUTTONUP)
                 {
                     OnOpenRequested?.Invoke();
                     handled = true;
@@ -280,6 +322,13 @@ namespace WifiAnalyzerHotspot.Services
             {
                 _healthCheckTimer?.Stop();
                 _healthCheckTimer = null;
+            }
+            catch { }
+
+            try
+            {
+                _hwndSource?.RemoveHook(WndProc);
+                _hwndSource = null;
             }
             catch { }
 

@@ -34,6 +34,12 @@ namespace WifiAnalyzerHotspot.Services
 
         internal static List<SecureConnectProfile> Load()
         {
+            return LoadInternal(out _);
+        }
+
+        private static List<SecureConnectProfile> LoadInternal(out bool loadFailed)
+        {
+            loadFailed = false;
             lock (Lock)
             {
                 try
@@ -45,7 +51,11 @@ namespace WifiAnalyzerHotspot.Services
                         profile.Password = DpapiSecret.Unprotect(profile.Password);
                     return list;
                 }
-                catch { return new List<SecureConnectProfile>(); }
+                catch
+                {
+                    loadFailed = true;
+                    return new List<SecureConnectProfile>();
+                }
             }
         }
 
@@ -67,6 +77,10 @@ namespace WifiAnalyzerHotspot.Services
 
                     var dir = System.IO.Path.GetDirectoryName(Path)!;
                     Directory.CreateDirectory(dir);
+                    if (File.Exists(Path))
+                    {
+                        try { File.Copy(Path, Path + ".bak", overwrite: true); } catch { }
+                    }
                     string tmp = Path + ".tmp";
                     File.WriteAllText(tmp, JsonSerializer.Serialize(stored));
                     File.Move(tmp, Path, overwrite: true);
@@ -82,17 +96,25 @@ namespace WifiAnalyzerHotspot.Services
 
         internal static void Upsert(SecureConnectProfile profile)
         {
-            var list = Load();
-            list.RemoveAll(p => p.Ssid.Equals(profile.Ssid, StringComparison.OrdinalIgnoreCase));
-            list.Add(profile);
-            Save(list);
+            lock (Lock)
+            {
+                var list = LoadInternal(out bool loadFailed);
+                if (loadFailed) return; // Never clobber an unreadable store with a 1-item list
+                list.RemoveAll(p => p.Ssid.Equals(profile.Ssid, StringComparison.OrdinalIgnoreCase));
+                list.Add(profile);
+                Save(list);
+            }
         }
 
         internal static void Remove(string ssid)
         {
-            var list = Load();
-            list.RemoveAll(p => p.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase));
-            Save(list);
+            lock (Lock)
+            {
+                var list = LoadInternal(out bool loadFailed);
+                if (loadFailed) return;
+                list.RemoveAll(p => p.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase));
+                Save(list);
+            }
         }
     }
 }

@@ -23,6 +23,8 @@ namespace WifiAnalyzerHotspot.Models
         private bool _isPasswordPromptOpen = false;
         private string _passwordPromptSsid = "";
         private string _passwordPromptSecurity = "";
+        private string _passwordPromptAuth = "WPA2-Personal";
+        private string _passwordPromptEncryption = "AES";
         private string _passwordPromptInput = "";
         private string _searchFilter = "";
         private bool _isTopmost = false;
@@ -149,6 +151,18 @@ namespace WifiAnalyzerHotspot.Models
         {
             get => _passwordPromptSecurity;
             set { _passwordPromptSecurity = value; OnPropertyChanged(); }
+        }
+
+        public string PasswordPromptAuth
+        {
+            get => _passwordPromptAuth;
+            set { _passwordPromptAuth = value; OnPropertyChanged(); }
+        }
+
+        public string PasswordPromptEncryption
+        {
+            get => _passwordPromptEncryption;
+            set { _passwordPromptEncryption = value; OnPropertyChanged(); }
         }
 
         public string PasswordPromptInput
@@ -292,6 +306,26 @@ namespace WifiAnalyzerHotspot.Models
                     else RoamingHysteresisDelta = 20;
                 }
             }
+        }
+
+        public void SetRoamingThreshold(int threshold)
+        {
+            RoamingSignalThresholdChoice = threshold switch
+            {
+                <= 25 => RoamingSignalThresholdOptions[0],
+                >= 50 => RoamingSignalThresholdOptions[2],
+                _ => RoamingSignalThresholdOptions[1]
+            };
+        }
+
+        public void SetRoamingHysteresisDelta(int delta)
+        {
+            RoamingHysteresisDeltaChoice = delta switch
+            {
+                <= 15 => RoamingHysteresisDeltaOptions[0],
+                >= 30 => RoamingHysteresisDeltaOptions[2],
+                _ => RoamingHysteresisDeltaOptions[1]
+            };
         }
 
         private string _roamingStatusText = "Smart Roaming: Ready";

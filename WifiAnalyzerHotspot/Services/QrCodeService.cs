@@ -32,7 +32,7 @@ namespace WifiAnalyzerHotspot.Services
             }
 
             string encPass = EscapeWifiString(password);
-            string type = authType.Contains("WPA3", StringComparison.OrdinalIgnoreCase) ? "WPA" : "WPA";
+            string type = authType.Contains("WEP", StringComparison.OrdinalIgnoreCase) ? "WEP" : "WPA";
             return $"WIFI:T:{type};S:{encSsid};P:{encPass};{hiddenTag};";
         }
 
@@ -62,20 +62,30 @@ namespace WifiAnalyzerHotspot.Services
             public int TotalCodewords;
             public int DataCodewords;
             public int EcCodewordsPerBlock;
-            public int NumBlocks;
+            public int NumBlocksG1;
+            public int DataPerBlockG1;
+            public int NumBlocksG2;
+            public int DataPerBlockG2;
+            public int VersionInfoBits;
             public int[] AlignmentCoords;
         }
 
         private static readonly VersionSpec[] VersionTable = new VersionSpec[]
         {
-            new VersionSpec { Version = 1, Dimension = 21, TotalCodewords = 26,  DataCodewords = 16,  EcCodewordsPerBlock = 10, NumBlocks = 1, AlignmentCoords = Array.Empty<int>() },
-            new VersionSpec { Version = 2, Dimension = 25, TotalCodewords = 44,  DataCodewords = 28,  EcCodewordsPerBlock = 16, NumBlocks = 1, AlignmentCoords = new[] { 6, 18 } },
-            new VersionSpec { Version = 3, Dimension = 29, TotalCodewords = 70,  DataCodewords = 44,  EcCodewordsPerBlock = 26, NumBlocks = 1, AlignmentCoords = new[] { 6, 22 } },
-            new VersionSpec { Version = 4, Dimension = 33, TotalCodewords = 100, DataCodewords = 64,  EcCodewordsPerBlock = 18, NumBlocks = 2, AlignmentCoords = new[] { 6, 26 } },
-            new VersionSpec { Version = 5, Dimension = 37, TotalCodewords = 134, DataCodewords = 86,  EcCodewordsPerBlock = 24, NumBlocks = 2, AlignmentCoords = new[] { 6, 30 } },
-            new VersionSpec { Version = 6, Dimension = 41, TotalCodewords = 172, DataCodewords = 108, EcCodewordsPerBlock = 16, NumBlocks = 4, AlignmentCoords = new[] { 6, 34 } },
-            new VersionSpec { Version = 7, Dimension = 45, TotalCodewords = 196, DataCodewords = 124, EcCodewordsPerBlock = 18, NumBlocks = 4, AlignmentCoords = new[] { 6, 22, 38 } }
+            new VersionSpec { Version = 1,  Dimension = 21, TotalCodewords = 26,  DataCodewords = 16,  EcCodewordsPerBlock = 10, NumBlocksG1 = 1, DataPerBlockG1 = 16, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = Array.Empty<int>() },
+            new VersionSpec { Version = 2,  Dimension = 25, TotalCodewords = 44,  DataCodewords = 28,  EcCodewordsPerBlock = 16, NumBlocksG1 = 1, DataPerBlockG1 = 28, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = new[] { 6, 18 } },
+            new VersionSpec { Version = 3,  Dimension = 29, TotalCodewords = 70,  DataCodewords = 44,  EcCodewordsPerBlock = 26, NumBlocksG1 = 1, DataPerBlockG1 = 44, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = new[] { 6, 22 } },
+            new VersionSpec { Version = 4,  Dimension = 33, TotalCodewords = 100, DataCodewords = 64,  EcCodewordsPerBlock = 18, NumBlocksG1 = 2, DataPerBlockG1 = 32, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = new[] { 6, 26 } },
+            new VersionSpec { Version = 5,  Dimension = 37, TotalCodewords = 134, DataCodewords = 86,  EcCodewordsPerBlock = 24, NumBlocksG1 = 2, DataPerBlockG1 = 43, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = new[] { 6, 30 } },
+            new VersionSpec { Version = 6,  Dimension = 41, TotalCodewords = 172, DataCodewords = 108, EcCodewordsPerBlock = 16, NumBlocksG1 = 4, DataPerBlockG1 = 27, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0,       AlignmentCoords = new[] { 6, 34 } },
+            new VersionSpec { Version = 7,  Dimension = 45, TotalCodewords = 196, DataCodewords = 124, EcCodewordsPerBlock = 18, NumBlocksG1 = 4, DataPerBlockG1 = 31, NumBlocksG2 = 0, DataPerBlockG2 = 0,  VersionInfoBits = 0x07C94, AlignmentCoords = new[] { 6, 22, 38 } },
+            new VersionSpec { Version = 8,  Dimension = 49, TotalCodewords = 242, DataCodewords = 154, EcCodewordsPerBlock = 22, NumBlocksG1 = 2, DataPerBlockG1 = 38, NumBlocksG2 = 2, DataPerBlockG2 = 39, VersionInfoBits = 0x085BC, AlignmentCoords = new[] { 6, 24, 42 } },
+            new VersionSpec { Version = 9,  Dimension = 53, TotalCodewords = 292, DataCodewords = 182, EcCodewordsPerBlock = 22, NumBlocksG1 = 3, DataPerBlockG1 = 36, NumBlocksG2 = 2, DataPerBlockG2 = 37, VersionInfoBits = 0x09A99, AlignmentCoords = new[] { 6, 26, 46 } },
+            new VersionSpec { Version = 10, Dimension = 57, TotalCodewords = 346, DataCodewords = 216, EcCodewordsPerBlock = 26, NumBlocksG1 = 4, DataPerBlockG1 = 43, NumBlocksG2 = 1, DataPerBlockG2 = 44, VersionInfoBits = 0x0A4D3, AlignmentCoords = new[] { 6, 28, 50 } }
         };
+
+        // Precomputed 15-bit BCH Format Information words for Level M (00) + Masks 0..7 (masked with 0x5412)
+        private static readonly int[] LevelMFormatInfo = { 0x5412, 0x5125, 0x5E7C, 0x5B4B, 0x45F9, 0x40CE, 0x4F97, 0x4AA0 };
 
         #endregion
 
@@ -149,17 +159,18 @@ namespace WifiAnalyzerHotspot.Services
         /// <summary>
         /// Generates a boolean 2D matrix representing the QR Code modules (true = dark, false = light).
         /// </summary>
-        public static bool[,]? GenerateMatrix(string payload)
+        public static bool[,]? GenerateMatrix(string payload, int? forceMask = null)
         {
             if (string.IsNullOrEmpty(payload)) return null;
             byte[] textBytes = Encoding.UTF8.GetBytes(payload);
 
-            // Find smallest version that accommodates the payload
+            // Find smallest version that accommodates the payload (Versions 1..10 Level M)
             VersionSpec? chosenSpec = null;
             foreach (var spec in VersionTable)
             {
-                // In Byte mode: 4 bits mode + 8 bits char count + data bytes <= data codewords * 8
-                int requiredBits = 4 + 8 + (textBytes.Length * 8);
+                // Versions 1-9 use 8-bit char count; Version 10+ uses 16-bit char count in Byte mode
+                int countBits = spec.Version >= 10 ? 16 : 8;
+                int requiredBits = 4 + countBits + (textBytes.Length * 8);
                 if (requiredBits <= spec.DataCodewords * 8)
                 {
                     chosenSpec = spec;
@@ -167,13 +178,14 @@ namespace WifiAnalyzerHotspot.Services
                 }
             }
 
-            if (!chosenSpec.HasValue) return null; // Payload exceeds Version 7 limit
+            if (!chosenSpec.HasValue) return null; // Payload exceeds Version 10 limit (213 UTF-8 bytes)
             var vs = chosenSpec.Value;
 
-            // 1. Bit buffer encoding: Mode (0100) + Char Count (8 bits) + Data Bytes
+            // 1. Bit buffer encoding: Mode (0100) + Char Count + Data Bytes
+            int charCountBits = vs.Version >= 10 ? 16 : 8;
             var bitList = new List<bool>(vs.DataCodewords * 8);
             AppendBits(bitList, 0b0100, 4); // Byte mode
-            AppendBits(bitList, textBytes.Length, 8); // Count
+            AppendBits(bitList, textBytes.Length, charCountBits);
             foreach (byte b in textBytes)
             {
                 AppendBits(bitList, b, 8);
@@ -211,47 +223,50 @@ namespace WifiAnalyzerHotspot.Services
                 dataBytes[byteIndex++] = padBytes[padIdx++ % 2];
             }
 
-            // 2. Reed-Solomon Error Correction Codewords calculation & interleaving
-            int numBlocks = vs.NumBlocks;
-            int dataPerBlock = vs.DataCodewords / numBlocks;
+            // 2. Reed-Solomon Error Correction Codewords calculation & interleaving across Group 1 & Group 2
+            int totalBlocks = vs.NumBlocksG1 + vs.NumBlocksG2;
             int ecPerBlock = vs.EcCodewordsPerBlock;
 
-            byte[][] dataBlocks = new byte[numBlocks][];
-            byte[][] ecBlocks = new byte[numBlocks][];
-            for (int b = 0; b < numBlocks; b++)
+            byte[][] dataBlocks = new byte[totalBlocks][];
+            byte[][] ecBlocks = new byte[totalBlocks][];
+            int dataOffset = 0;
+            for (int b = 0; b < totalBlocks; b++)
             {
-                dataBlocks[b] = new byte[dataPerBlock];
-                Array.Copy(dataBytes, b * dataPerBlock, dataBlocks[b], 0, dataPerBlock);
+                int blockLen = b < vs.NumBlocksG1 ? vs.DataPerBlockG1 : vs.DataPerBlockG2;
+                dataBlocks[b] = new byte[blockLen];
+                Array.Copy(dataBytes, dataOffset, dataBlocks[b], 0, blockLen);
+                dataOffset += blockLen;
                 ecBlocks[b] = CalculateReedSolomon(dataBlocks[b], ecPerBlock);
             }
 
-            // Interleave data codewords, then error correction codewords
             byte[] finalCodewords = new byte[vs.TotalCodewords];
             int finalIdx = 0;
-            for (int i = 0; i < dataPerBlock; i++)
+            int maxDataLen = Math.Max(vs.DataPerBlockG1, vs.DataPerBlockG2);
+            for (int i = 0; i < maxDataLen; i++)
             {
-                for (int b = 0; b < numBlocks; b++)
+                for (int b = 0; b < totalBlocks; b++)
                 {
-                    finalCodewords[finalIdx++] = dataBlocks[b][i];
+                    if (i < dataBlocks[b].Length)
+                        finalCodewords[finalIdx++] = dataBlocks[b][i];
                 }
             }
             for (int i = 0; i < ecPerBlock; i++)
             {
-                for (int b = 0; b < numBlocks; b++)
+                for (int b = 0; b < totalBlocks; b++)
                 {
                     finalCodewords[finalIdx++] = ecBlocks[b][i];
                 }
             }
 
-            // 3. Matrix construction
+            // 3. Base Matrix construction
             int dim = vs.Dimension;
-            bool[,] matrix = new bool[dim, dim];
+            bool[,] baseMatrix = new bool[dim, dim];
             bool[,] reserved = new bool[dim, dim];
 
             // 3a. Finder patterns & separators
-            PlaceFinderPattern(matrix, reserved, 0, 0, dim);
-            PlaceFinderPattern(matrix, reserved, 0, dim - 7, dim);
-            PlaceFinderPattern(matrix, reserved, dim - 7, 0, dim);
+            PlaceFinderPattern(baseMatrix, reserved, 0, 0, dim);
+            PlaceFinderPattern(baseMatrix, reserved, 0, dim - 7, dim);
+            PlaceFinderPattern(baseMatrix, reserved, dim - 7, 0, dim);
 
             // 3b. Alignment patterns
             if (vs.AlignmentCoords.Length > 0)
@@ -263,9 +278,8 @@ namespace WifiAnalyzerHotspot.Services
                     {
                         int row = coords[r];
                         int col = coords[c];
-                        // Skip if overlaps finder or separator
                         if (reserved[row, col]) continue;
-                        PlaceAlignmentPattern(matrix, reserved, row, col);
+                        PlaceAlignmentPattern(baseMatrix, reserved, row, col);
                     }
                 }
             }
@@ -274,12 +288,12 @@ namespace WifiAnalyzerHotspot.Services
             for (int i = 8; i < dim - 8; i++)
             {
                 bool isDark = (i % 2) == 0;
-                if (!reserved[6, i]) { matrix[6, i] = isDark; reserved[6, i] = true; }
-                if (!reserved[i, 6]) { matrix[i, 6] = isDark; reserved[i, 6] = true; }
+                if (!reserved[6, i]) { baseMatrix[6, i] = isDark; reserved[6, i] = true; }
+                if (!reserved[i, 6]) { baseMatrix[i, 6] = isDark; reserved[i, 6] = true; }
             }
 
             // 3d. Dark module
-            matrix[4 * vs.Version + 9, 8] = true;
+            baseMatrix[4 * vs.Version + 9, 8] = true;
             reserved[4 * vs.Version + 9, 8] = true;
 
             // 3e. Reserve format info modules
@@ -294,7 +308,7 @@ namespace WifiAnalyzerHotspot.Services
                 reserved[dim - 1 - i, 8] = true;
             }
 
-            // 3f. Version 7+ needs two 6x3 version-information blocks.
+            // 3f. Version 7+ needs two 6x3 version-information blocks
             if (vs.Version >= 7)
             {
                 for (int i = 0; i < 18; i++)
@@ -306,45 +320,107 @@ namespace WifiAnalyzerHotspot.Services
                 }
             }
 
-            // 4. Place data bits in 2-column strips with Mask 0 ((row + col) % 2 == 0)
-            int bitIdx = 0;
-            int totalBits = finalCodewords.Length * 8;
-            bool upwards = true;
+            // 4. Evaluate ISO/IEC 18004 data masks (0..7) and pick lowest penalty score
+            int startMask = forceMask is >= 0 and <= 7 ? forceMask.Value : 0;
+            int endMask = forceMask is >= 0 and <= 7 ? forceMask.Value : 7;
 
-            for (int col = dim - 1; col > 0; col -= 2)
+            bool[,]? bestMatrix = null;
+            int bestPenalty = int.MaxValue;
+
+            for (int maskId = startMask; maskId <= endMask; maskId++)
             {
-                if (col == 6) col--; // Skip timing column
-                for (int step = 0; step < dim; step++)
+                var candidate = (bool[,])baseMatrix.Clone();
+                int bitIdx = 0;
+                int totalBits = finalCodewords.Length * 8;
+                bool upwards = true;
+
+                for (int col = dim - 1; col > 0; col -= 2)
                 {
-                    int row = upwards ? (dim - 1 - step) : step;
-                    for (int c = 0; c < 2; c++)
+                    if (col == 6) col--; // Skip timing column
+                    for (int step = 0; step < dim; step++)
                     {
-                        int currentCol = col - c;
-                        if (reserved[row, currentCol]) continue;
-
-                        bool bit = false;
-                        if (bitIdx < totalBits)
+                        int row = upwards ? (dim - 1 - step) : step;
+                        for (int c = 0; c < 2; c++)
                         {
-                            int bytePos = bitIdx / 8;
-                            int bitPos = 7 - (bitIdx % 8);
-                            bit = ((finalCodewords[bytePos] >> bitPos) & 1) == 1;
-                            bitIdx++;
-                        }
+                            int currentCol = col - c;
+                            if (reserved[row, currentCol]) continue;
 
-                        // Apply Mask 0: (row + col) % 2 == 0
-                        bool mask = ((row + currentCol) % 2) == 0;
-                        matrix[row, currentCol] = bit ^ mask;
+                            bool bit = false;
+                            if (bitIdx < totalBits)
+                            {
+                                int bytePos = bitIdx / 8;
+                                int bitPos = 7 - (bitIdx % 8);
+                                bit = ((finalCodewords[bytePos] >> bitPos) & 1) == 1;
+                                bitIdx++;
+                            }
+
+                            candidate[row, currentCol] = bit ^ ShouldMask(maskId, row, currentCol);
+                        }
                     }
+                    upwards = !upwards;
                 }
-                upwards = !upwards;
+
+                WriteFormatInfo(candidate, dim, LevelMFormatInfo[maskId], vs.VersionInfoBits);
+                int penalty = startMask == endMask ? 0 : ComputeMaskPenalty(candidate, dim);
+                if (penalty < bestPenalty)
+                {
+                    bestPenalty = penalty;
+                    bestMatrix = candidate;
+                }
             }
 
-            // 5. Write Format Information (Level M = 00, Mask 0 = 000 -> 0x5412 XOR)
-            // Precomputed 15-bit format for Level M + Mask 0: 0x5412 (0b101010000010010)
-            int formatBits = 0x5412;
-            WriteFormatInfo(matrix, dim, formatBits);
+            return bestMatrix;
+        }
 
-            return matrix;
+        private static bool ShouldMask(int maskId, int r, int c) => maskId switch
+        {
+            0 => (r + c) % 2 == 0,
+            1 => r % 2 == 0,
+            2 => c % 3 == 0,
+            3 => (r + c) % 3 == 0,
+            4 => ((r / 2) + (c / 3)) % 2 == 0,
+            5 => ((r * c) % 2) + ((r * c) % 3) == 0,
+            6 => (((r * c) % 2) + ((r * c) % 3)) % 2 == 0,
+            7 => (((r + c) % 2) + ((r * c) % 3)) % 2 == 0,
+            _ => false
+        };
+
+        private static int ComputeMaskPenalty(bool[,] m, int dim)
+        {
+            int penalty = 0;
+            // Rule 1: 5+ consecutive same-color modules in rows/cols
+            for (int r = 0; r < dim; r++)
+            {
+                int runR = 1, runC = 1;
+                for (int i = 1; i < dim; i++)
+                {
+                    runR = (m[r, i] == m[r, i - 1]) ? runR + 1 : 1;
+                    if (runR == 5) penalty += 3;
+                    else if (runR > 5) penalty += 1;
+
+                    runC = (m[i, r] == m[i - 1, r]) ? runC + 1 : 1;
+                    if (runC == 5) penalty += 3;
+                    else if (runC > 5) penalty += 1;
+                }
+            }
+            // Rule 2: 2x2 solid blocks
+            for (int r = 0; r < dim - 1; r++)
+            {
+                for (int c = 0; c < dim - 1; c++)
+                {
+                    bool v = m[r, c];
+                    if (m[r, c + 1] == v && m[r + 1, c] == v && m[r + 1, c + 1] == v)
+                        penalty += 3;
+                }
+            }
+            // Rule 4: Balance of dark modules vs 50%
+            int dark = 0;
+            for (int r = 0; r < dim; r++)
+                for (int c = 0; c < dim; c++)
+                    if (m[r, c]) dark++;
+            int pct = (dark * 100) / (dim * dim);
+            penalty += (Math.Abs(pct - 50) / 5) * 10;
+            return penalty;
         }
 
         private static void AppendBits(List<bool> list, int value, int length)
@@ -397,7 +473,7 @@ namespace WifiAnalyzerHotspot.Services
             }
         }
 
-        private static void WriteFormatInfo(bool[,] matrix, int dim, int format)
+        private static void WriteFormatInfo(bool[,] matrix, int dim, int format, int versionInfoBits)
         {
             // Format info consists of 15 bits
             // Placed around top-left, top-right, and bottom-left finders
@@ -408,11 +484,6 @@ namespace WifiAnalyzerHotspot.Services
             }
 
             // Top-left:
-            // bits 0..5: (8,0), (8,1), (8,2), (8,3), (8,4), (8,5)
-            // bit 6: (8,7)
-            // bit 7: (8,8)
-            // bit 8: (7,8)
-            // bits 9..14: (5,8), (4,8), (3,8), (2,8), (1,8), (0,8)
             matrix[8, 0] = bits[0] == 1;
             matrix[8, 1] = bits[1] == 1;
             matrix[8, 2] = bits[2] == 1;
@@ -444,13 +515,12 @@ namespace WifiAnalyzerHotspot.Services
             // The module at (dim-8, 8) is always dark and must survive format writing.
             matrix[dim - 8, 8] = true;
 
-            // Version 7+ version information (0x07C94 for version 7, mask independent).
-            if (dim >= 45)
+            // Version 7+ version information (mask independent).
+            if (dim >= 45 && versionInfoBits != 0)
             {
-                const int versionInfo = 0x07C94;
                 for (int i = 0; i < 18; i++)
                 {
-                    bool bit = ((versionInfo >> i) & 1) == 1;
+                    bool bit = ((versionInfoBits >> i) & 1) == 1;
                     int a = dim - 11 + (i % 3);
                     int b = i / 3;
                     matrix[b, a] = bit;

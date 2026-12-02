@@ -183,6 +183,8 @@ namespace WifiAnalyzerHotspot.Services
         public void ClearEvents()
         {
             Events.Clear();
+            _sessionStartTimes.Clear();
+            _baselineMacs.Clear();
             long gen = Interlocked.Increment(ref _saveGeneration);
             _ = Task.Run(async () => await SaveEventsAsync(new List<HotspotTimelineEvent>(), gen));
         }

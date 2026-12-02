@@ -81,17 +81,21 @@ namespace WifiAnalyzerHotspot.Services
         }
         #endregion
 
+        private static readonly object _hardwareScanLock = new();
         private static DateTime _lastHardwareScan = DateTime.MinValue;
 
         /// <summary>
-        /// Triggers hardware Wi-Fi active scan safely (throttled to at most once per 4 seconds).
+        /// Triggers hardware Wi-Fi active scan safely (throttled to at most once per minIntervalSeconds).
         /// </summary>
-        public static void TriggerHardwareScan()
+        public static void TriggerHardwareScan(int minIntervalSeconds = 2)
         {
             try
             {
-                if ((DateTime.UtcNow - _lastHardwareScan).TotalSeconds < 4) return;
-                _lastHardwareScan = DateTime.UtcNow;
+                lock (_hardwareScanLock)
+                {
+                    if ((DateTime.UtcNow - _lastHardwareScan).TotalSeconds < Math.Max(2, minIntervalSeconds)) return;
+                    _lastHardwareScan = DateTime.UtcNow;
+                }
 
                 IntPtr hClient = IntPtr.Zero;
                 uint negotiatedVersion;
@@ -123,12 +127,12 @@ namespace WifiAnalyzerHotspot.Services
         /// <summary>
         /// Scans and returns all visible Wi-Fi networks with complete channel, band, bandwidth, and signal properties.
         /// </summary>
-        public async Task<List<WifiNetwork>> ScanNetworksAsync()
+        public async Task<List<WifiNetwork>> ScanNetworksAsync(ConnectedInterfaceInfo? preFetchedInfo = null, int cadenceSeconds = 4)
         {
             return await Task.Run(() =>
             {
-                TriggerHardwareScan();
-                var connectedInfo = GetConnectedInterfaceInfo();
+                TriggerHardwareScan(cadenceSeconds <= 2 ? 2 : 3);
+                var connectedInfo = preFetchedInfo ?? GetConnectedInterfaceInfo();
                 string output = RunCommand("netsh", "wlan show networks mode=bssid");
                 var networks = ParseNetworks(output, connectedInfo);
                 return networks;
@@ -136,15 +140,21 @@ namespace WifiAnalyzerHotspot.Services
         }
 
         /// <summary>
-        /// Gets current connected Wi-Fi adapter and active connection info.
+        /// Gets current connected Wi-Fi (or Ethernet fallback) adapter and active connection info.
         /// </summary>
         public ConnectedInterfaceInfo GetConnectedInterfaceInfo()
         {
             var info = new ConnectedInterfaceInfo();
+            string matchedGuid = string.Empty;
             try
             {
                 string output = RunCommand("netsh", "wlan show interfaces");
                 var lines = output.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+
+                var parsedInterfaces = new List<(ConnectedInterfaceInfo Info, string Guid, bool IsConnected)>();
+                ConnectedInterfaceInfo? cur = null;
+                string curGuid = string.Empty;
+                bool curConnected = false;
 
                 foreach (var rawLine in lines)
                 {
@@ -157,93 +167,134 @@ namespace WifiAnalyzerHotspot.Services
                     string key = parts[0].Trim();
                     string value = parts[1].Trim();
 
+                    if (key.Equals("Name", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (cur != null) parsedInterfaces.Add((cur, curGuid, curConnected));
+                        cur = new ConnectedInterfaceInfo { InterfaceName = value, Band = string.Empty };
+                        curGuid = string.Empty;
+                        curConnected = false;
+                        continue;
+                    }
+
+                    if (cur == null) continue;
+
                     switch (key)
                     {
-                        case "Name":
-                            info.InterfaceName = value;
-                            break;
                         case "Description":
-                            info.Description = value;
+                            cur.Description = value;
+                            break;
+                        case "GUID":
+                            curGuid = value.Trim('{', '}', ' ');
                             break;
                         case "State":
-                            if (value.Equals("disconnected", StringComparison.OrdinalIgnoreCase))
+                            curConnected = value.Equals("connected", StringComparison.OrdinalIgnoreCase);
+                            if (!curConnected && value.Equals("disconnected", StringComparison.OrdinalIgnoreCase))
                             {
-                                info.Ssid = "Disconnected";
+                                cur.Ssid = "Disconnected";
                             }
                             break;
                         case "SSID":
-                            info.Ssid = value;
+                            cur.Ssid = value;
                             break;
                         case "AP BSSID":
-                            info.Bssid = value.ToUpperInvariant();
+                            cur.Bssid = value.ToUpperInvariant();
                             break;
                         case "Band":
-                            info.Band = value;
+                            cur.Band = value;
                             break;
                         case "Channel":
-                            if (int.TryParse(value, out int ch)) info.Channel = ch;
+                            if (int.TryParse(value, out int ch)) cur.Channel = ch;
                             break;
                         case "Radio type":
-                            info.RadioType = FormatRadioType(value);
+                            cur.RadioType = FormatRadioType(value);
                             break;
                         case "Authentication":
-                            info.Auth = value;
+                            cur.Auth = value;
                             break;
                         case "Signal":
                             var sigMatch = Regex.Match(value, @"\d+");
                             if (sigMatch.Success && int.TryParse(sigMatch.Value, out int sig))
-                                info.Signal = sig;
+                                cur.Signal = sig;
                             break;
                         case "Rssi":
                             if (int.TryParse(value, out int rssi))
-                                info.Rssi = rssi;
+                                cur.Rssi = rssi;
                             break;
                         case "Receive rate (Mbps)":
                             if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out double rx))
-                                info.RxRateMbps = rx;
+                                cur.RxRateMbps = rx;
                             break;
                         case "Transmit rate (Mbps)":
                             if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out double tx))
-                                info.TxRateMbps = tx;
+                                cur.TxRateMbps = tx;
                             break;
                         case "Physical address":
-                            info.Mac = value.ToUpperInvariant();
+                            cur.Mac = value.ToUpperInvariant();
                             break;
                     }
                 }
+                if (cur != null) parsedInterfaces.Add((cur, curGuid, curConnected));
 
-                // If RSSI was not explicitly given, calculate approximate RSSI from Signal %
+                if (parsedInterfaces.Count > 0)
+                {
+                    var chosen = parsedInterfaces.FirstOrDefault(x => x.IsConnected);
+                    if (chosen.Info == null) chosen = parsedInterfaces[0];
+                    info = chosen.Info;
+                    matchedGuid = chosen.Guid;
+                }
+
                 if (info.Rssi == -100 && info.Signal > 0)
                 {
                     info.Rssi = (info.Signal / 2) - 100;
                 }
 
-                if (string.IsNullOrEmpty(info.Band) && info.Channel > 0)
+                if (string.IsNullOrWhiteSpace(info.Band) && info.Channel > 0)
                 {
-                    info.Band = info.Channel > 14 ? "5 GHz" : "2.4 GHz";
+                    info.Band = info.Channel > 177 ? "6 GHz" : (info.Channel > 14 ? "5 GHz" : "2.4 GHz");
+                }
+                else if (string.IsNullOrWhiteSpace(info.Band))
+                {
+                    info.Band = "-";
                 }
 
-                // Query Local IP and Gateway
-                foreach (var netIf in NetworkInterface.GetAllNetworkInterfaces())
+                // Match physical NetworkInterface accurately by GUID, MAC, or Name
+                var allIfaces = NetworkInterface.GetAllNetworkInterfaces();
+                string normMac = (info.Mac ?? string.Empty).Replace(":", "").Replace("-", "").ToUpperInvariant();
+                var matchedWifi = allIfaces.FirstOrDefault(ni =>
+                    ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                    ni.OperationalStatus == OperationalStatus.Up &&
+                    ((!string.IsNullOrEmpty(matchedGuid) && ni.Id.Trim('{', '}').Equals(matchedGuid, StringComparison.OrdinalIgnoreCase)) ||
+                     (!string.IsNullOrEmpty(normMac) && ni.GetPhysicalAddress().ToString().Equals(normMac, StringComparison.OrdinalIgnoreCase)) ||
+                     ni.Name.Equals(info.InterfaceName, StringComparison.OrdinalIgnoreCase)));
+
+                matchedWifi ??= allIfaces.FirstOrDefault(ni =>
+                    ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                    ni.OperationalStatus == OperationalStatus.Up);
+
+                if (matchedWifi != null)
                 {
-                    if (netIf.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
-                        netIf.OperationalStatus == OperationalStatus.Up)
+                    PopulateIpDetails(matchedWifi, info);
+                }
+                else
+                {
+                    // Check Ethernet uplink fallback so Network Info & Live Jitter show active wired gateway/IP/DNS
+                    var activeEth = allIfaces.FirstOrDefault(ni =>
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet &&
+                        ni.OperationalStatus == OperationalStatus.Up &&
+                        !ni.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase) &&
+                        !ni.Name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase));
+                    if (activeEth != null)
                     {
-                        var ipProps = netIf.GetIPProperties();
-                        foreach (var addr in ipProps.UnicastAddresses)
-                        {
-                            if (addr.Address.AddressFamily == AddressFamily.InterNetwork)
-                            {
-                                info.Ipv4 = addr.Address.ToString();
-                                break;
-                            }
-                        }
-                        var gw = ipProps.GatewayAddresses.FirstOrDefault();
-                        if (gw != null)
-                        {
-                            info.Gateway = gw.Address.ToString();
-                        }
-                        break;
+                        info.InterfaceName = activeEth.Name;
+                        info.Description = activeEth.Description;
+                        var macBytes = activeEth.GetPhysicalAddress().GetAddressBytes();
+                        if (macBytes.Length == 6) info.Mac = string.Join(":", macBytes.Select(b => b.ToString("X2")));
+                        info.Band = "Ethernet (Wired)";
+                        info.RadioType = $"{Math.Round(activeEth.Speed / 1_000_000.0)} Mbps Full-Duplex";
+                        info.RxRateMbps = Math.Round(activeEth.Speed / 1_000_000.0, 1);
+                        info.TxRateMbps = info.RxRateMbps;
+                        info.Ssid = "Disconnected (Ethernet active)";
+                        PopulateIpDetails(activeEth, info);
                     }
                 }
             }
@@ -260,6 +311,42 @@ namespace WifiAnalyzerHotspot.Services
             return info;
         }
 
+        private static void PopulateIpDetails(NetworkInterface netIf, ConnectedInterfaceInfo info)
+        {
+            var ipProps = netIf.GetIPProperties();
+            foreach (var addr in ipProps.UnicastAddresses)
+            {
+                if (addr.Address.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    info.Ipv4 = addr.Address.ToString();
+                    info.SubnetMask = addr.IPv4Mask?.ToString() ?? "-";
+                    break;
+                }
+            }
+            var gw = ipProps.GatewayAddresses.FirstOrDefault(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !g.Address.Equals(System.Net.IPAddress.Any));
+            if (gw != null)
+            {
+                info.Gateway = gw.Address.ToString();
+            }
+            var dns = ipProps.DnsAddresses
+                .Where(d => d.AddressFamily == AddressFamily.InterNetwork)
+                .Select(d => d.ToString())
+                .Take(2)
+                .ToList();
+            if (dns.Count > 0)
+            {
+                info.DnsServers = string.Join(", ", dns);
+            }
+            try
+            {
+                var v4 = ipProps.GetIPv4Properties();
+                if (v4 != null) info.DhcpStatus = v4.IsDhcpEnabled ? "DHCP Enabled" : "Static IP";
+            }
+            catch { }
+        }
+
         private List<WifiNetwork> ParseNetworks(string output, ConnectedInterfaceInfo connectedInfo)
         {
             var list = new List<WifiNetwork>();
@@ -269,18 +356,48 @@ namespace WifiAnalyzerHotspot.Services
             string currentAuth = "WPA2-Personal";
             string currentEnc = "CCMP";
             WifiNetwork? currentNetwork = null;
+            string pendingBand = string.Empty;
+            int pendingChannel = 0;
             int colorIndex = 0;
+
+            void FinalizePendingBss()
+            {
+                if (currentNetwork == null) return;
+
+                int ch = pendingChannel > 0 ? pendingChannel : 1;
+                string band = pendingBand;
+                if (string.IsNullOrWhiteSpace(band))
+                {
+                    if (ch > 177 || currentNetwork.RadioType.Contains("Wi-Fi 7", StringComparison.OrdinalIgnoreCase))
+                        band = ch > 177 ? "6 GHz" : (ch > 14 ? "5 GHz" : "2.4 GHz");
+                    else
+                        band = ch > 14 ? "5 GHz" : "2.4 GHz";
+                }
+
+                currentNetwork.Band = band;
+                currentNetwork.Channel = ch;
+                currentNetwork.FrequencyMHz = ChannelToFrequency(ch, band);
+                currentNetwork.ChannelWidthMHz = EstimateChannelWidth(currentNetwork.RadioType, band, ch);
+
+                // Ensure Band aligns with frequency if 6 GHz
+                if (currentNetwork.FrequencyMHz >= 5925 && !currentNetwork.Band.Contains("6"))
+                {
+                    currentNetwork.Band = "6 GHz";
+                }
+            }
 
             for (int i = 0; i < lines.Length; i++)
             {
-                var line = lines[i];
-                var trimmed = line.Trim();
+                var trimmed = lines[i].Trim();
 
                 if (trimmed.StartsWith("SSID ", StringComparison.OrdinalIgnoreCase) && trimmed.Contains(':'))
                 {
+                    FinalizePendingBss();
                     var parts = trimmed.Split(new[] { ':' }, 2);
                     currentSsid = parts.Length > 1 ? parts[1].Trim() : string.Empty;
                     currentNetwork = null;
+                    pendingBand = string.Empty;
+                    pendingChannel = 0;
                     continue;
                 }
 
@@ -298,6 +415,7 @@ namespace WifiAnalyzerHotspot.Services
 
                 if (trimmed.StartsWith("BSSID ", StringComparison.OrdinalIgnoreCase) && trimmed.Contains(':'))
                 {
+                    FinalizePendingBss();
                     var bssidPart = trimmed.Substring(trimmed.IndexOf(':') + 1).Trim().ToUpperInvariant();
 
                     currentNetwork = new WifiNetwork
@@ -308,6 +426,8 @@ namespace WifiAnalyzerHotspot.Services
                         Encryption = currentEnc,
                         ColorIndex = colorIndex++
                     };
+                    pendingBand = string.Empty;
+                    pendingChannel = 0;
                     list.Add(currentNetwork);
                     continue;
                 }
@@ -320,7 +440,7 @@ namespace WifiAnalyzerHotspot.Services
                         if (match.Success && int.TryParse(match.Value, out int sig))
                         {
                             currentNetwork.SignalPercent = sig;
-                            currentNetwork.Rssi = (sig / 2) - 100; // Standard dBm approximation
+                            currentNetwork.Rssi = (sig / 2) - 100;
                         }
                     }
                     else if (trimmed.StartsWith("Radio type", StringComparison.OrdinalIgnoreCase) && trimmed.Contains(':'))
@@ -330,20 +450,19 @@ namespace WifiAnalyzerHotspot.Services
                     }
                     else if (trimmed.StartsWith("Band", StringComparison.OrdinalIgnoreCase) && trimmed.Contains(':'))
                     {
-                        currentNetwork.Band = trimmed.Split(new[] { ':' }, 2)[1].Trim();
+                        pendingBand = trimmed.Split(new[] { ':' }, 2)[1].Trim();
                     }
                     else if (trimmed.StartsWith("Channel", StringComparison.OrdinalIgnoreCase) && trimmed.Contains(':'))
                     {
                         var chVal = trimmed.Split(new[] { ':' }, 2)[1].Trim();
                         if (int.TryParse(chVal, out int ch))
                         {
-                            currentNetwork.Channel = ch;
-                            currentNetwork.FrequencyMHz = ChannelToFrequency(ch, currentNetwork.Band);
-                            currentNetwork.ChannelWidthMHz = EstimateChannelWidth(currentNetwork.RadioType, currentNetwork.Band, ch);
+                            pendingChannel = ch;
                         }
                     }
                 }
             }
+            FinalizePendingBss();
 
             // Cross-reference with connected interface to mark IsConnected and exact RSSI
             foreach (var net in list)
@@ -355,19 +474,6 @@ namespace WifiAnalyzerHotspot.Services
                     if (connectedInfo.Rssi > -100)
                     {
                         net.Rssi = connectedInfo.Rssi;
-                    }
-                }
-
-                // Ensure Band is ALWAYS populated for every network!
-                if (string.IsNullOrEmpty(net.Band))
-                {
-                    if (net.FrequencyMHz >= 5925 || (net.Channel >= 1 && net.Channel <= 233 && (net.RadioType.Contains("Wi-Fi 7") || net.RadioType.Contains("Wi-Fi 6E"))))
-                    {
-                        net.Band = "6 GHz";
-                    }
-                    else
-                    {
-                        net.Band = net.Channel > 14 ? "5 GHz" : "2.4 GHz";
                     }
                 }
             }
@@ -426,36 +532,13 @@ namespace WifiAnalyzerHotspot.Services
             return 20;
         }
 
-        private SolidColorBrush GetColorBrush(int index)
-        {
-            string hex = NeonColors[index % NeonColors.Length];
-            return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        }
-
         private static string RunCommand(string exe, string args)
         {
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = exe,
-                    Arguments = args,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.UTF8
-                };
-
-                using var process = Process.Start(psi);
-                if (process == null) return string.Empty;
-
-                string output = process.StandardOutput.ReadToEnd();
-                if (!process.WaitForExit(4000))
-                {
-                    try { process.Kill(true); } catch { }
-                }
-                return output;
+                var argList = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var result = ProcessRunner.RunAsync(exe, argList, timeoutMs: 4500).GetAwaiter().GetResult();
+                return result.Output ?? string.Empty;
             }
             catch (Exception ex)
             {

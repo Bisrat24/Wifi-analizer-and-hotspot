@@ -38,11 +38,16 @@ namespace WifiAnalyzerHotspot.Services
 
         public static void RunPending()
         {
-            var state = Load();
-            if (state.Scripts.Count == 0) return;
+            List<KeyValuePair<string, string>> snapshot;
+            lock (Lock)
+            {
+                var state = Load();
+                if (state.Scripts.Count == 0) return;
+                snapshot = new List<KeyValuePair<string, string>>(state.Scripts);
+            }
 
             var completed = new List<string>();
-            foreach (var entry in state.Scripts)
+            foreach (var entry in snapshot)
             {
                 if (TryRun(entry.Value, "RunPending")) completed.Add(entry.Key);
             }
@@ -51,7 +56,15 @@ namespace WifiAnalyzerHotspot.Services
             lock (Lock)
             {
                 var current = Load();
-                foreach (string key in completed) current.Scripts.Remove(key);
+                foreach (string key in completed)
+                {
+                    // Only remove if it wasn't overwritten by a newer Stage() call while RunPending executed
+                    var orig = snapshot.Find(s => s.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                    if (current.Scripts.TryGetValue(key, out string? latest) && latest == orig.Value)
+                    {
+                        current.Scripts.Remove(key);
+                    }
+                }
                 Save(current);
             }
         }

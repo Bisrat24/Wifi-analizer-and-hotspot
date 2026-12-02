@@ -57,9 +57,11 @@ namespace WifiAnalyzerHotspot.Controls
             Loaded += (s, e) => DrawArcs();
         }
 
+        private bool _isUpdatingScale;
+
         private static void OnValueChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            if (d is SpeedGauge gauge)
+            if (d is SpeedGauge gauge && !gauge._isUpdatingScale)
             {
                 gauge.UpdateGauge();
             }
@@ -69,10 +71,18 @@ namespace WifiAnalyzerHotspot.Controls
         {
             TxtSpeedValue.Text = Value.ToString("F1");
 
-            // Auto-scale MaxValue if speed exceeds current MaxValue
-            if (Value > MaxValue)
+            // Auto-scale MaxValue up to 1000+ Mbps without re-entrant recursion, and reset to 100 when idle
+            double targetMax = Value <= 0.01 ? 100.0
+                : Value > 500 ? 1000.0
+                : Value > 200 ? 500.0
+                : Value > 100 ? 200.0
+                : Math.Max(100.0, MaxValue);
+
+            if (Math.Abs(MaxValue - targetMax) > 0.1)
             {
-                MaxValue = Value > 200 ? 500 : 200;
+                _isUpdatingScale = true;
+                try { MaxValue = targetMax; }
+                finally { _isUpdatingScale = false; }
             }
 
             double percent = Math.Clamp(Value / Math.Max(1.0, MaxValue), 0.0, 1.0);

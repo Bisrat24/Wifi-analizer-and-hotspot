@@ -71,6 +71,8 @@ namespace WifiAnalyzerHotspot.Controls
         private static readonly Pen GridPen = new(new SolidColorBrush(Color.FromArgb(35, 0xFF, 0xFF, 0xFF)), 1.0);
         private static readonly Pen AxisPen = new(new SolidColorBrush(Color.FromRgb(0x28, 0x30, 0x48)), 1.5);
         private static readonly Pen LinePen = new(new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF)), 2.5);
+        private static readonly Pen PulseRingPen = new(new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF)), 1.5);
+        private static readonly LinearGradientBrush AreaFillBrush;
 
         static RssiTimelineCanvas()
         {
@@ -84,11 +86,27 @@ namespace WifiAnalyzerHotspot.Controls
             GridPen.Freeze();
             AxisPen.Freeze();
             LinePen.Freeze();
+            PulseRingPen.Freeze();
+
+            AreaFillBrush = new LinearGradientBrush(
+                Color.FromArgb(70, 0x00, 0xE5, 0xFF),
+                Color.FromArgb(5, 0x00, 0xE5, 0xFF),
+                new Point(0, 0), new Point(0, 1));
+            AreaFillBrush.Freeze();
         }
 
         public RssiTimelineCanvas()
         {
-            Loaded += (s, e) => InvalidateVisual();
+            ClipToBounds = true;
+            Loaded += (s, e) =>
+            {
+                if (History is System.Collections.Specialized.INotifyCollectionChanged col)
+                {
+                    col.CollectionChanged -= OnCollectionChanged;
+                    col.CollectionChanged += OnCollectionChanged;
+                }
+                InvalidateVisual();
+            };
             Unloaded += (s, e) =>
             {
                 if (History is System.Collections.Specialized.INotifyCollectionChanged col)
@@ -105,6 +123,9 @@ namespace WifiAnalyzerHotspot.Controls
             double w = ActualWidth;
             double h = ActualHeight;
             if (w < 100 || h < 100) return;
+
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            if (dpi <= 0) dpi = 1.0;
 
             // Draw Background
             dc.DrawRectangle(BgBrush, null, new Rect(0, 0, w, h));
@@ -146,7 +167,7 @@ namespace WifiAnalyzerHotspot.Controls
                 dc.DrawLine(GridPen, new Point(left, y), new Point(right, y));
 
                 var ft = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    FontNormal, 9.5, brush, 1.0);
+                    FontNormal, 9.5, brush, dpi);
                 dc.DrawText(ft, new Point(left - ft.Width - 6, y - ft.Height / 2));
             }
 
@@ -164,7 +185,7 @@ namespace WifiAnalyzerHotspot.Controls
 
                 string label = secAgo == 0 ? "Now" : $"-{secAgo}s";
                 var ft = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    FontNormal, 10, secAgo == 0 ? CyanBrush : TextDimBrush, 1.0);
+                    FontNormal, 10, secAgo == 0 ? CyanBrush : TextDimBrush, dpi);
                 dc.DrawText(ft, new Point(x - ft.Width / 2, bottom + 6));
             }
 
@@ -181,7 +202,7 @@ namespace WifiAnalyzerHotspot.Controls
             // Header Legend & Stats
             string ssid = !string.IsNullOrWhiteSpace(ConnectedSsid) ? ConnectedSsid : "Active Wi-Fi";
             var headerFt = new FormattedText($"📈 LIVE RSSI TRACKER  •  {ssid}",
-                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, FontBold, 11, CyanBrush, 1.0);
+                CultureInfo.InvariantCulture, FlowDirection.LeftToRight, FontBold, 11, CyanBrush, dpi);
             dc.DrawText(headerFt, new Point(left, 10));
 
             if (points.Count > 0)
@@ -191,9 +212,9 @@ namespace WifiAnalyzerHotspot.Controls
                 int maxVal = points.Max(p => p.RssiDbm);
                 int jitter = (maxVal - minVal) / 2;
 
-                string statsText = $"Current: {curDbm} dBm  |  Min: {minVal} dBm  |  Max: {maxVal} dBm  |  Jitter: ±{jitter} dBm";
+                string statsText = $"Current: {curDbm} dBm  |  Min: {minVal} dBm  |  Max: {maxVal} dBm  |  Spread: ±{jitter} dBm";
                 var statsFt = new FormattedText(statsText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    FontNormal, 10.5, TextDimBrush, 1.0);
+                    FontNormal, 10.5, TextDimBrush, dpi);
                 dc.DrawText(statsFt, new Point(right - statsFt.Width, 11));
 
                 // Plot Polyline & Area Fill
@@ -222,11 +243,7 @@ namespace WifiAnalyzerHotspot.Controls
                     }
                     areaGeo.Freeze();
 
-                    var fillBrush = new LinearGradientBrush(
-                        Color.FromArgb(70, 0x00, 0xE5, 0xFF),
-                        Color.FromArgb(5, 0x00, 0xE5, 0xFF),
-                        new Point(0, 0), new Point(0, 1));
-                    dc.DrawGeometry(fillBrush, null, areaGeo);
+                    dc.DrawGeometry(AreaFillBrush, null, areaGeo);
 
                     // Polyline stroke
                     var lineGeo = new StreamGeometry();
@@ -240,20 +257,23 @@ namespace WifiAnalyzerHotspot.Controls
                     }
                     lineGeo.Freeze();
                     dc.DrawGeometry(null, LinePen, lineGeo);
+                }
 
-                    // Pulsing latest point dot
+                if (screenPoints.Count >= 1)
+                {
+                    // Pulsing latest point dot (works immediately from 1st sample!)
                     var lastPt = screenPoints.Last();
                     dc.DrawEllipse(CyanBrush, null, lastPt, 5, 5);
-                    dc.DrawEllipse(null, new Pen(CyanBrush, 1.5), lastPt, 8, 8);
+                    dc.DrawEllipse(null, PulseRingPen, lastPt, 8, 8);
 
                     // Tooltip badge on latest point
                     string curLabel = $"{curDbm} dBm";
                     var curFt = new FormattedText(curLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                        FontBold, 9.5, Brushes.Black, 1.0);
+                        FontBold, 9.5, Brushes.Black, dpi);
 
                     double badgeW = curFt.Width + 10;
                     double badgeH = curFt.Height + 4;
-                    double badgeX = Math.Min(right - badgeW, lastPt.X - badgeW / 2);
+                    double badgeX = Math.Clamp(lastPt.X - badgeW / 2, left + 2, right - badgeW);
                     double badgeY = Math.Max(top + 2, lastPt.Y - badgeH - 8);
 
                     dc.DrawRoundedRectangle(CyanBrush, null, new Rect(badgeX, badgeY, badgeW, badgeH), 4, 4);
@@ -263,7 +283,7 @@ namespace WifiAnalyzerHotspot.Controls
             else
             {
                 var emptyFt = new FormattedText("Sampling real-time Wi-Fi signals... Walk around to map signal stability.",
-                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, FontNormal, 12, TextDimBrush, 1.0);
+                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, FontNormal, 12, TextDimBrush, dpi);
                 dc.DrawText(emptyFt, new Point(left + (plotW - emptyFt.Width) / 2, top + (plotH - emptyFt.Height) / 2));
             }
         }

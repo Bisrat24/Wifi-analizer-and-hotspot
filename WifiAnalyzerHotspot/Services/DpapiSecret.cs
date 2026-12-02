@@ -38,9 +38,11 @@ namespace WifiAnalyzerHotspot.Services
         public static string Protect(string? plain)
         {
             if (string.IsNullOrEmpty(plain)) return plain ?? string.Empty;
+            byte[]? plainBytes = null;
             try
             {
-                byte[] blob = Transform(Encoding.UTF8.GetBytes(plain), protect: true);
+                plainBytes = Encoding.UTF8.GetBytes(plain);
+                byte[] blob = Transform(plainBytes, protect: true);
                 return Prefix + Convert.ToBase64String(blob);
             }
             catch
@@ -49,20 +51,30 @@ namespace WifiAnalyzerHotspot.Services
                 // makes the stored value unreadable on load so the user is asked to re-enter it.
                 return Prefix + "ERROR";
             }
+            finally
+            {
+                if (plainBytes != null) Array.Clear(plainBytes, 0, plainBytes.Length);
+            }
         }
 
         public static string Unprotect(string? stored)
         {
             if (string.IsNullOrEmpty(stored)) return stored ?? string.Empty;
             if (!stored.StartsWith(Prefix, StringComparison.Ordinal)) return stored; // legacy plaintext
+            byte[]? raw = null;
             try
             {
                 byte[] blob = Convert.FromBase64String(stored.Substring(Prefix.Length));
-                return Encoding.UTF8.GetString(Transform(blob, protect: false));
+                raw = Transform(blob, protect: false);
+                return Encoding.UTF8.GetString(raw);
             }
             catch
             {
                 return string.Empty;
+            }
+            finally
+            {
+                if (raw != null) Array.Clear(raw, 0, raw.Length);
             }
         }
 
@@ -74,6 +86,7 @@ namespace WifiAnalyzerHotspot.Services
                 PbData = Marshal.AllocHGlobal(input.Length)
             };
             IntPtr outPtr = IntPtr.Zero;
+            int outSize = 0;
             try
             {
                 Marshal.Copy(input, 0, inBlob.PbData, input.Length);
@@ -85,15 +98,28 @@ namespace WifiAnalyzerHotspot.Services
 
                 if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
                 outPtr = outBlob.PbData;
+                outSize = outBlob.CbData;
 
-                var result = new byte[outBlob.CbData];
-                Marshal.Copy(outBlob.PbData, result, 0, outBlob.CbData);
+                var result = new byte[outSize];
+                Marshal.Copy(outPtr, result, 0, outSize);
                 return result;
             }
             finally
             {
-                if (inBlob.PbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.PbData);
-                if (outPtr != IntPtr.Zero) LocalFree(outPtr);
+                if (inBlob.PbData != IntPtr.Zero)
+                {
+                    // Scrub sensitive key bytes from unmanaged heap before freeing
+                    for (int i = 0; i < inBlob.CbData; i++) Marshal.WriteByte(inBlob.PbData, i, 0);
+                    Marshal.FreeHGlobal(inBlob.PbData);
+                }
+                if (outPtr != IntPtr.Zero)
+                {
+                    if (!protect && outSize > 0)
+                    {
+                        for (int i = 0; i < outSize; i++) Marshal.WriteByte(outPtr, i, 0);
+                    }
+                    LocalFree(outPtr);
+                }
             }
         }
     }

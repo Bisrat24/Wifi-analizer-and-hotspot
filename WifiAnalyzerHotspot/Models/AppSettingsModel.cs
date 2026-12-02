@@ -448,11 +448,11 @@ namespace WifiAnalyzerHotspot.Models
             set { _isReconnectActive = value; OnPropertyChanged(); }
         }
 
-        private string _targetSsid = "Africa";
+        private string _targetSsid = string.Empty;
         public string TargetSsid
         {
             get => _targetSsid;
-            set { _targetSsid = value ?? "Africa"; OnPropertyChanged(); }
+            set { _targetSsid = value ?? string.Empty; OnPropertyChanged(); }
         }
 
         private int _failureThreshold = 3;
@@ -673,6 +673,72 @@ namespace WifiAnalyzerHotspot.Models
         {
             get => _isHotspotGuestIsolationEnabled;
             set { _isHotspotGuestIsolationEnabled = value; OnPropertyChanged(); }
+        }
+
+        // ==================== MINI WINDOW & TRAY PREFERENCES ====================
+        private bool _isTopmostMiniWindow = false;
+        public bool IsTopmostMiniWindow
+        {
+            get => _isTopmostMiniWindow;
+            set { _isTopmostMiniWindow = value; OnPropertyChanged(); }
+        }
+
+        private bool _minimizeToTrayOnClose = true;
+        public bool MinimizeToTrayOnClose
+        {
+            get => _minimizeToTrayOnClose;
+            set { _minimizeToTrayOnClose = value; OnPropertyChanged(); }
+        }
+
+        /// <summary>
+        /// Creates a shallow editing copy for the Network & Connection Settings modal
+        /// so Cancel can discard unsaved edits without touching active settings.
+        /// </summary>
+        public AppSettingsModel CloneModalSettings()
+        {
+            var copy = new AppSettingsModel();
+            copy.CopyModalSettingsFrom(this);
+            return copy;
+        }
+
+        public void CopyModalSettingsFrom(AppSettingsModel src)
+        {
+            if (src == null) return;
+            IsSecureDnsEnabled = src.IsSecureDnsEnabled;
+            SelectedDnsProvider = src.SelectedDnsProvider;
+            CustomDohUrl = src.CustomDohUrl;
+            DnsStatusMessage = src.DnsStatusMessage;
+
+            UseHttpHeadCaptivePortal = src.UseHttpHeadCaptivePortal;
+            SelectedCaptivePortalPreset = src.SelectedCaptivePortalPreset;
+            CaptivePortalUrl = src.CaptivePortalUrl;
+            AutoDetectCaptivePortalRedirect = src.AutoDetectCaptivePortalRedirect;
+            CaptivePortalStatusMessage = src.CaptivePortalStatusMessage;
+
+            IsProxyEnabled = src.IsProxyEnabled;
+            ProxyType = src.ProxyType;
+            ProxyHost = src.ProxyHost;
+            ProxyPort = src.ProxyPort;
+            ProxyBypassLocal = src.ProxyBypassLocal;
+            ProxyUsername = src.ProxyUsername;
+            ProxyPassword = src.ProxyPassword;
+            ProxyStatusMessage = src.ProxyStatusMessage;
+
+            ProbeTimeoutMs = src.ProbeTimeoutMs;
+            VpnReconnectBufferSeconds = src.VpnReconnectBufferSeconds;
+            DnsFallbackEnabled = src.DnsFallbackEnabled;
+
+            StartWithWindows = src.StartWithWindows;
+            StartMinimized = src.StartMinimized;
+            AutoStartHotspotOnLaunch = src.AutoStartHotspotOnLaunch;
+            AutoStartStabilizerOnLaunch = src.AutoStartStabilizerOnLaunch;
+            MinimizeToTrayOnClose = src.MinimizeToTrayOnClose;
+            StartupStatusMessage = src.StartupStatusMessage;
+        }
+
+        public void ResetModalSettingsToDefaults()
+        {
+            CopyModalSettingsFrom(new AppSettingsModel());
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

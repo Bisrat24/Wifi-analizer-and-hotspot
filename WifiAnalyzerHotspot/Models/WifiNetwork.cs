@@ -149,7 +149,8 @@ namespace WifiAnalyzerHotspot.Models
             set { _isSaved = value; OnPropertyChanged(); }
         }
 
-        public bool IsSecured => !Authentication.Equals("Open", StringComparison.OrdinalIgnoreCase) &&
+        public bool IsSecured => !IsOwe &&
+                                 !Authentication.Equals("Open", StringComparison.OrdinalIgnoreCase) &&
                                  !Authentication.Equals("None", StringComparison.OrdinalIgnoreCase);
 
         public bool IsWpa3 => Authentication.Contains("WPA3", StringComparison.OrdinalIgnoreCase) ||

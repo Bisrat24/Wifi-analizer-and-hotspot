@@ -14,7 +14,7 @@ using WifiAnalyzerHotspot.Models;
 
 namespace WifiAnalyzerHotspot.Services
 {
-    public class ConnectionStabilizerService
+    public class ConnectionStabilizerService : IDisposable
     {
         private CancellationTokenSource? _keepAliveCts;
         private CancellationTokenSource? _reconnectCts;
@@ -28,9 +28,20 @@ namespace WifiAnalyzerHotspot.Services
             PooledConnectionLifetime = TimeSpan.FromMinutes(1),
             AllowAutoRedirect = false
         })
-        { Timeout = TimeSpan.FromSeconds(3) };
+        { Timeout = TimeSpan.FromSeconds(5) };
 
         public static string CaptivePortalProbeUrl { get; set; } = "http://www.msftconnecttest.com/connecttest.txt";
+        public static bool UseHttpHeadCaptivePortal { get; set; } = true;
+        public static bool AutoDetectCaptivePortalRedirect { get; set; } = true;
+        public static int ProbeTimeoutMs { get; set; } = 1500;
+        private static int _settingsEpoch;
+        public static void NotifyNetworkSettingsChanged() => Interlocked.Increment(ref _settingsEpoch);
+
+        public void Dispose()
+        {
+            StopKeepAlive();
+            StopActiveReconnect();
+        }
 
         // Rotating ping targets — if one is blocked by ISP we fail-over
         private static readonly string[] _pingTargets = { "1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222" };
@@ -56,162 +67,190 @@ namespace WifiAnalyzerHotspot.Services
             {
                 using var ping = new Ping();
                 var scheduler = new KeepAliveScheduler();
-                double totalLatency      = 0;
-                long   totalSamples      = 0;
-                int    pingTargetIndex   = 0;
+                double totalLatency = 0;
+                long totalSamples = 0;
+                int pingTargetIndex = 0;
 
-                while (!token.IsCancellationRequested)
+                try
                 {
-                    if (!HasActiveNetwork())
+                    while (!token.IsCancellationRequested)
                     {
-                        UI(() => model.KeepAliveStatusText = "● Active – Skipped: no active network adapter");
-                        await Task.Delay(Math.Max(1000, model.KeepAliveIntervalSeconds * 1000), token);
-                        continue;
-                    }
-
-                    string rawTarget = string.IsNullOrWhiteSpace(model.KeepAliveTarget) ? "1.1.1.1" : model.KeepAliveTarget.Trim();
-                    // Strip any display suffix like "(Google DNS)" that users might type
-                    string target = rawTarget.Split(new[] { ' ', '(', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0];
-
-                    double latencyMs = -1;
-                    bool   success   = false;
-                    string status    = "Timeout";
-
-                    // ── Primary probe ──────────────────────────────────────
-                    if (model.KeepAliveMethod.Contains("TCP"))
-                    {
-                        latencyMs = await ProbeTcpAsync(target, 53, 1500);
-                        if (latencyMs < 0) latencyMs = await ProbeTcpAsync(target, 443, 1000);
-                        success = latencyMs >= 0;
-                        status  = success ? $"TCP OK  {latencyMs:F0} ms" : "TCP Timeout";
-                    }
-                    else if (model.KeepAliveMethod.Contains("HTTP"))
-                    {
-                        string probeUrl = !string.IsNullOrWhiteSpace(CaptivePortalProbeUrl)
-                            ? CaptivePortalProbeUrl
-                            : "http://www.msftconnecttest.com/connecttest.txt";
-
-                        var (pLatency, isCaptive, redirectUrl) = await ProbeHttpAsync(probeUrl, 2000);
-                        if (pLatency < 0 && !isCaptive)
+                        if (!HasActiveNetwork())
                         {
-                            // Secondary fallback probe if primary failed
-                            (pLatency, isCaptive, redirectUrl) = await ProbeHttpAsync("http://connectivitycheck.gstatic.com/generate_204", 1500);
+                            UI(() => model.KeepAliveStatusText = "● Active – Skipped: no active network adapter");
+                            await Task.Delay(Math.Max(1000, model.KeepAliveIntervalSeconds * 1000), token);
+                            continue;
                         }
 
-                        if (isCaptive)
+                        string rawTarget = string.IsNullOrWhiteSpace(model.KeepAliveTarget) ? "1.1.1.1" : model.KeepAliveTarget.Trim();
+                        // Strip any display suffix like "(Google DNS)" that users might type
+                        string target = rawTarget.Split(new[] { ' ', '(', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0];
+                        int timeoutMs = Math.Clamp(ProbeTimeoutMs, 500, 10000);
+
+                        double latencyMs = -1;
+                        bool success = false;
+                        string status = "Timeout";
+
+                        // ── Primary probe ──────────────────────────────────────
+                        if (model.KeepAliveMethod.Contains("TCP"))
                         {
-                            latencyMs = pLatency;
-                            success = false;
-                            status = "⚠ Captive Portal Redirect";
-                            UI(() =>
-                            {
-                                model.IsCaptivePortalDetected = true;
-                                model.CaptivePortalRedirectUrl = redirectUrl ?? string.Empty;
-                                model.CaptivePortalNotice = $"⚠️ Captive Portal Login Required: {redirectUrl}";
-                            });
-                        }
-                        else
-                        {
-                            latencyMs = pLatency;
+                            latencyMs = await ProbeTcpAsync(target, 53, timeoutMs);
+                            if (latencyMs < 0) latencyMs = await ProbeTcpAsync(target, 443, timeoutMs);
                             success = latencyMs >= 0;
-                            status = success ? $"HTTP HEAD OK  {latencyMs:F0} ms" : "HTTP Timeout";
-                            if (success && model.IsCaptivePortalDetected)
+                            status = success ? $"TCP OK  {latencyMs:F0} ms" : "TCP Timeout";
+                        }
+                        else if (model.KeepAliveMethod.Contains("HTTP"))
+                        {
+                            string probeUrl = (target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                               target.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                                ? target
+                                : (!string.IsNullOrWhiteSpace(CaptivePortalProbeUrl)
+                                    ? CaptivePortalProbeUrl
+                                    : "http://www.msftconnecttest.com/connecttest.txt");
+
+                            var (pLatency, isCaptive, redirectUrl) = await ProbeHttpAsync(probeUrl, Math.Max(timeoutMs, 2000));
+                            if (pLatency < 0 && !isCaptive)
                             {
+                                // Secondary fallback probe if primary failed
+                                (pLatency, isCaptive, redirectUrl) = await ProbeHttpAsync("http://connectivitycheck.gstatic.com/generate_204", timeoutMs);
+                            }
+
+                            if (isCaptive)
+                            {
+                                latencyMs = pLatency;
+                                success = false;
+                                status = "⚠ Captive Portal Redirect";
                                 UI(() =>
                                 {
-                                    model.IsCaptivePortalDetected = false;
-                                    model.CaptivePortalNotice = string.Empty;
+                                    model.IsCaptivePortalDetected = true;
+                                    model.CaptivePortalRedirectUrl = redirectUrl ?? string.Empty;
+                                    model.CaptivePortalNotice = $"⚠️ Captive Portal Login Required: {redirectUrl}";
                                 });
                             }
-                        }
-                    }
-                    else // ICMP Ping (default)
-                    {
-                        // Try rotating targets so a single blocked ICMP doesn't give false drops
-                        for (int attempt = 0; attempt < _pingTargets.Length && !success; attempt++)
-                        {
-                            string t = _pingTargets[(pingTargetIndex + attempt) % _pingTargets.Length];
-                            try
+                            else
                             {
-                                var reply = await ping.SendPingAsync(t, 1200);
-                                if (reply.Status == IPStatus.Success)
+                                latencyMs = pLatency;
+                                success = latencyMs >= 0;
+                                status = success ? $"{(UseHttpHeadCaptivePortal ? "HTTP HEAD" : "HTTP GET")} OK  {latencyMs:F0} ms" : "HTTP Timeout";
+                                if (success && model.IsCaptivePortalDetected)
                                 {
-                                    latencyMs = reply.RoundtripTime;
-                                    success   = true;
-                                    status    = $"ICMP OK  {latencyMs:F0} ms  ({t})";
-                                    break;
+                                    UI(() =>
+                                    {
+                                        model.IsCaptivePortalDetected = false;
+                                        model.CaptivePortalNotice = string.Empty;
+                                    });
                                 }
                             }
-                            catch { /* try next */ }
+                        }
+                        else // ICMP Ping (default)
+                        {
+                            // Try user-specified target first (if IP/host differs), then rotate fallback targets
+                            var candidateTargets = new List<string>();
+                            if (!string.IsNullOrWhiteSpace(target) &&
+                                !target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                            {
+                                candidateTargets.Add(target);
+                            }
+                            for (int i = 0; i < _pingTargets.Length; i++)
+                            {
+                                string cand = _pingTargets[(pingTargetIndex + i) % _pingTargets.Length];
+                                if (!candidateTargets.Contains(cand, StringComparer.OrdinalIgnoreCase))
+                                    candidateTargets.Add(cand);
+                            }
+
+                            foreach (string t in candidateTargets)
+                            {
+                                try
+                                {
+                                    var reply = await ping.SendPingAsync(t, timeoutMs);
+                                    if (reply.Status == IPStatus.Success)
+                                    {
+                                        latencyMs = reply.RoundtripTime;
+                                        success = true;
+                                        status = $"ICMP OK  {latencyMs:F0} ms  ({t})";
+                                        break;
+                                    }
+                                }
+                                catch { /* try next */ }
+                            }
+
+                            // If ICMP fully failed, try TCP fallback to avoid false-positive drops
+                            if (!success)
+                            {
+                                latencyMs = await ProbeTcpAsync(IPAddress.TryParse(target, out _) ? target : "1.1.1.1", 443, Math.Min(timeoutMs, 1500));
+                                success = latencyMs >= 0;
+                                status = success ? $"TCP OK  {latencyMs:F0} ms  (ICMP blocked?)" : "All probes failed";
+                            }
+
+                            pingTargetIndex = (pingTargetIndex + 1) % _pingTargets.Length;
                         }
 
-                        // If ICMP fully failed, try TCP fallback to avoid false-positive drops
-                        if (!success)
+                        // ── Quality classification ─────────────────────────────
+                        string quality = latencyMs < 0 ? "✗ No Signal"
+                                       : latencyMs < 30 ? "Excellent"
+                                       : latencyMs < 80 ? "Good"
+                                       : latencyMs < 150 ? "Fair"
+                                       : latencyMs < 300 ? "Poor"
+                                       : "Very Poor";
+
+                        // ── Flash pulse animation ──────────────────────────────
+                        UI(() => model.IsPulseGlowing = true);
+
+                        scheduler.Record(success);
+
+                        double cap = latencyMs;
+                        bool capOk = success;
+                        string capSt = $"{status}  [{quality}]";
+                        if (scheduler.FailureCount > 0)
+                            capSt += $"  (backoff x{Math.Min(8, 1 << Math.Min(scheduler.FailureCount, 3))})";
+
+                        UI(() =>
                         {
-                            latencyMs = await ProbeTcpAsync("1.1.1.1", 443, 1000);
-                            success   = latencyMs >= 0;
-                            status    = success ? $"TCP OK  {latencyMs:F0} ms  (ICMP blocked?)" : "All probes failed";
-                        }
+                            model.PacketsSent++;
+                            if (capOk)
+                            {
+                                model.PacketsSuccess++;
+                                model.CurrentLatencyMs = cap;
+                                totalLatency += cap;
+                                totalSamples++;
+                                model.AvgLatencyMs = totalLatency / totalSamples;
+                            }
+                            else
+                            {
+                                model.PacketsLost++;
+                            }
 
-                        pingTargetIndex = (pingTargetIndex + 1) % _pingTargets.Length;
-                    }
+                            model.KeepAliveStatusText = $"● Active – Last: {capSt} | Loss: {model.PacketLossPercent:F1}%";
 
-                    // ── Quality classification ─────────────────────────────
-                    string quality = latencyMs < 0    ? "✗ No Signal"
-                                   : latencyMs < 30   ? "Excellent"
-                                   : latencyMs < 80   ? "Good"
-                                   : latencyMs < 150  ? "Fair"
-                                   : latencyMs < 300  ? "Poor"
-                                   :                    "Very Poor";
+                            // Insert new heartbeat entry at front (newest first)
+                            model.HeartbeatHistory.Insert(0, new HeartbeatEntry
+                            {
+                                Time = DateTime.Now.ToString("HH:mm:ss"),
+                                LatencyMs = cap >= 0 ? cap : 0,
+                                IsSuccess = capOk,
+                                StatusText = capSt
+                            });
 
-                    // ── Flash pulse animation ──────────────────────────────
-                    UI(() => model.IsPulseGlowing = true);
-
-                    scheduler.Record(success);
-
-                    double  cap    = latencyMs;
-                    bool    capOk  = success;
-                    string  capSt  = $"{status}  [{quality}]";
-                    if (scheduler.FailureCount > 0)
-                        capSt += $"  (backoff x{Math.Min(8, 1 << Math.Min(scheduler.FailureCount, 3))})";
-
-                    UI(() =>
-                    {
-                        model.PacketsSent++;
-                        if (capOk)
-                        {
-                            model.PacketsSuccess++;
-                            model.CurrentLatencyMs = cap;
-                            totalLatency += cap;
-                            totalSamples++;
-                            model.AvgLatencyMs = totalLatency / totalSamples;
-                        }
-                        else
-                        {
-                            model.PacketsLost++;
-                        }
-
-                        model.KeepAliveStatusText = $"● Active – Last: {capSt} | Loss: {model.PacketLossPercent:F1}%";
-
-                        // Insert new heartbeat entry at front (newest first)
-                        model.HeartbeatHistory.Insert(0, new HeartbeatEntry
-                        {
-                            Time       = DateTime.Now.ToString("HH:mm:ss"),
-                            LatencyMs  = cap >= 0 ? cap : 0,
-                            IsSuccess  = capOk,
-                            StatusText = capSt
+                            int maxHeartbeats = model.KeepAliveLogLimit > 0 ? model.KeepAliveLogLimit : 100;
+                            while (model.HeartbeatHistory.Count > maxHeartbeats)
+                                model.HeartbeatHistory.RemoveAt(model.HeartbeatHistory.Count - 1);
                         });
 
-                        int maxHeartbeats = model.KeepAliveLogLimit > 0 ? model.KeepAliveLogLimit : 100;
-                        while (model.HeartbeatHistory.Count > maxHeartbeats)
-                            model.HeartbeatHistory.RemoveAt(model.HeartbeatHistory.Count - 1);
+                        await Task.Delay(140, token);
+                        UI(() => model.IsPulseGlowing = false);
+
+                        int waitMs = scheduler.NextDelayMs(model.KeepAliveIntervalSeconds);
+                        await Task.Delay(waitMs, token);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    UI(() =>
+                    {
+                        model.IsPulseGlowing = false;
+                        model.IsKeepAliveActive = false;
                     });
-
-                    await Task.Delay(140, token);
-                    UI(() => model.IsPulseGlowing = false);
-
-                    int waitMs = scheduler.NextDelayMs(model.KeepAliveIntervalSeconds);
-                    await Task.Delay(waitMs, token);
                 }
             }, token);
         }
@@ -224,7 +263,9 @@ namespace WifiAnalyzerHotspot.Services
                     ni.OperationalStatus == OperationalStatus.Up &&
                     (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
                      ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet) &&
-                    ni.GetIPProperties().UnicastAddresses.Any(a => a.Address.AddressFamily == AddressFamily.InterNetwork));
+                    ni.GetIPProperties().UnicastAddresses.Any(a =>
+                        a.Address.AddressFamily == AddressFamily.InterNetwork ||
+                        (a.Address.AddressFamily == AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal)));
             }
             catch { return true; } // if detection fails, do not suppress the pulse
         }
@@ -256,79 +297,96 @@ namespace WifiAnalyzerHotspot.Services
 
             Task.Run(async () =>
             {
-                if (isEthernet)
+                try
                 {
-                    await EnsureEthernetFullSpeedAsync(adapterName, model, forceRecheck: false, token);
-                }
-
-                using var ping   = new Ping();
-                int  fails       = 0;
-                int  checkCycle  = 0;
-                DateTime lastReconnectAttempt = DateTime.MinValue;
-
-                while (!token.IsCancellationRequested)
-                {
-                    // ── Connectivity probe (dual-target for robustness) ────
-                    bool alive = await IsInternetAliveAsync(ping);
-
-                    if (alive)
+                    if (isEthernet)
                     {
-                        if (fails > 0) Log(model, $"Link recovered after {fails} missed check(s).");
-                        fails = 0;
+                        await EnsureEthernetFullSpeedAsync(adapterName, model, forceRecheck: false, token);
+                    }
 
-                        // Periodic quality update every 10 cycles
-                        if (++checkCycle % 10 == 0)
+                    using var ping = new Ping();
+                    int fails = 0;
+                    int checkCycle = 0;
+                    DateTime lastReconnectAttempt = DateTime.MinValue;
+
+                    while (!token.IsCancellationRequested)
+                    {
+                        var (liveAdapter, liveIsEth) = GetActiveLinkAdapterInfo(model.TargetSsid ?? "");
+                        if (!string.IsNullOrEmpty(liveAdapter))
                         {
-                            double lat = await MeasureBestPingAsync(ping);
-                            string q   = lat < 0 ? "?" : lat < 60 ? "Excellent" : lat < 150 ? "Good" : lat < 300 ? "Fair" : "Poor";
-                            UI(() => model.ReconnectStatusText = $"Link Healthy – {targetDisplay}  [{q} {(lat >= 0 ? lat.ToString("F0") + " ms" : "?")}]");
+                            adapterName = liveAdapter;
+                            isEthernet = liveIsEth;
+                        }
+                        targetDisplay = !string.IsNullOrWhiteSpace(model.TargetSsid)
+                            ? model.TargetSsid.Trim()
+                            : (isEthernet ? "Ethernet (Cable Connection)" : "Wi-Fi");
+
+                        // ── Connectivity probe (dual-target for robustness) ────
+                        bool alive = await IsInternetAliveAsync(ping);
+
+                        if (alive)
+                        {
+                            if (fails > 0) Log(model, $"Link recovered after {fails} missed check(s).");
+                            fails = 0;
+
+                            // Periodic quality update every 10 cycles
+                            if (++checkCycle % 10 == 0)
+                            {
+                                double lat = await MeasureBestPingAsync(ping);
+                                string q = lat < 0 ? "?" : lat < 60 ? "Excellent" : lat < 150 ? "Good" : lat < 300 ? "Fair" : "Poor";
+                                UI(() => model.ReconnectStatusText = $"Link Healthy – {targetDisplay}  [{q} {(lat >= 0 ? lat.ToString("F0") + " ms" : "?")}]");
+                            }
+                            else
+                            {
+                                UI(() => model.ReconnectStatusText = $"Link Healthy – {targetDisplay}");
+                            }
                         }
                         else
                         {
-                            UI(() => model.ReconnectStatusText = $"Link Healthy – {targetDisplay}");
-                        }
-                    }
-                    else
-                    {
-                        // Check if we are still within the grace buffer from a previous reconnect attempt
-                        int bufferSec = Math.Max(5, model.ReconnectBufferSeconds);
-                        double elapsedSinceLast = (DateTime.UtcNow - lastReconnectAttempt).TotalSeconds;
+                            // Check if we are still within the grace buffer from a previous reconnect attempt
+                            int bufferSec = Math.Max(5, model.ReconnectBufferSeconds);
+                            double elapsedSinceLast = (DateTime.UtcNow - lastReconnectAttempt).TotalSeconds;
 
-                        if (elapsedSinceLast < bufferSec)
-                        {
-                            int secRemaining = (int)Math.Ceiling(bufferSec - elapsedSinceLast);
-                            UI(() => model.ReconnectStatusText = $"Waiting for VPN / DHCP to negotiate ({secRemaining}s grace buffer)...");
-                            await Task.Delay(1500, token);
-                            continue;
-                        }
-
-                        fails++;
-                        UI(() => model.ReconnectStatusText = $"⚠ Stalled link – {fails}/{model.FailureThreshold} drops detected");
-
-                        if (fails >= model.FailureThreshold)
-                        {
-                            lastReconnectAttempt = DateTime.UtcNow;
-                            // Immediately reset failure count to prevent rapid re-triggering loops
-                            fails = 0;
-
-                            UI(() =>
+                            if (elapsedSinceLast < bufferSec)
                             {
-                                model.TotalDropsDetected++;
-                                model.ReconnectStatusText = "🔄 DROP DETECTED! Initiating reconnect...";
-                            });
+                                int secRemaining = (int)Math.Ceiling(bufferSec - elapsedSinceLast);
+                                UI(() => model.ReconnectStatusText = $"Waiting for VPN / DHCP to negotiate ({secRemaining}s grace buffer)...");
+                                await Task.Delay(1500, token);
+                                continue;
+                            }
 
-                            string target = string.IsNullOrWhiteSpace(model.TargetSsid) ? "" : model.TargetSsid.Trim();
-                            bool isEthLink = isEthernet || target.Contains("Ethernet", StringComparison.OrdinalIgnoreCase);
-                            Log(model, $"[DROP #{model.TotalDropsDetected}] {model.FailureThreshold} consecutive probe failures on {(isEthLink ? "Ethernet" : "Wi-Fi")}. Strategy: {model.ReconnectStrategy}");
+                            fails++;
+                            UI(() => model.ReconnectStatusText = $"⚠ Stalled link – {fails}/{model.FailureThreshold} drops detected");
 
-                            // ── Execute Recovery strategies ────────────────
-                            await ExecuteRecoveryAsync(model, $"Watchdog drop #{model.TotalDropsDetected}", token);
-                            lastReconnectAttempt = DateTime.UtcNow;
-                            fails = 0;
+                            if (fails >= model.FailureThreshold)
+                            {
+                                lastReconnectAttempt = DateTime.UtcNow;
+                                fails = 0;
+
+                                UI(() =>
+                                {
+                                    model.TotalDropsDetected++;
+                                    model.ReconnectStatusText = "🔄 DROP DETECTED! Initiating reconnect...";
+                                });
+
+                                string target = string.IsNullOrWhiteSpace(model.TargetSsid) ? "" : model.TargetSsid.Trim();
+                                bool isEthLink = isEthernet || target.Contains("Ethernet", StringComparison.OrdinalIgnoreCase);
+                                Log(model, $"[DROP #{model.TotalDropsDetected}] {model.FailureThreshold} consecutive probe failures on {(isEthLink ? "Ethernet" : "Wi-Fi")}. Strategy: {model.ReconnectStrategy}");
+
+                                // ── Execute Recovery strategies ────────────────
+                                await ExecuteRecoveryAsync(model, $"Watchdog drop #{model.TotalDropsDetected}", token);
+                                lastReconnectAttempt = DateTime.UtcNow;
+                                fails = 0;
+                            }
                         }
-                    }
 
-                    await Task.Delay(2000, token);
+                        await Task.Delay(2000, token);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    UI(() => model.IsReconnectActive = false);
                 }
             }, token);
         }
@@ -342,17 +400,6 @@ namespace WifiAnalyzerHotspot.Services
             var (adapterName, isEthernet) = GetActiveLinkAdapterInfo(model.TargetSsid ?? "");
             string target = string.IsNullOrWhiteSpace(model.TargetSsid) ? "" : model.TargetSsid.Trim();
             bool isEthLink = isEthernet || target.Contains("Ethernet", StringComparison.OrdinalIgnoreCase);
-
-            // Re-resolve the active adapter now: a Wi-Fi ↔ Ethernet switch can happen
-            // after the watchdog started, and recovering the old adapter would be wrong.
-            var (currentAdapter, currentIsEthernet) = GetActiveLinkAdapterInfo(model.TargetSsid ?? "");
-            if (!string.IsNullOrWhiteSpace(currentAdapter) && !currentAdapter.Equals(adapterName, StringComparison.OrdinalIgnoreCase))
-            {
-                Log(model, $"[RECOVERY] Active adapter changed to '{currentAdapter}'. Retargeting recovery.");
-                adapterName = currentAdapter;
-                isEthernet = currentIsEthernet;
-                isEthLink = currentIsEthernet || target.Contains("Ethernet", StringComparison.OrdinalIgnoreCase);
-            }
 
             Log(model, $"[RECOVERY] Executing {model.ReconnectStrategy} on {(isEthLink ? "Ethernet" : "Wi-Fi")} (Trigger: {reason})...");
 
@@ -490,9 +537,13 @@ namespace WifiAnalyzerHotspot.Services
                 if (nic == null) return false;
 
                 var props = nic.GetIPProperties();
-                bool hasIp = props.UnicastAddresses.Any(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
-                bool hasGateway = props.GatewayAddresses.Any(g => !g.Address.Equals(IPAddress.Any));
-                bool hasDns = props.DnsAddresses.Any(d => d.AddressFamily == AddressFamily.InterNetwork);
+                bool hasIp = props.UnicastAddresses.Any(a =>
+                    a.Address.AddressFamily == AddressFamily.InterNetwork ||
+                    (a.Address.AddressFamily == AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
+                bool hasGateway = props.GatewayAddresses.Any(g =>
+                    !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any));
+                bool hasDns = props.DnsAddresses.Any(d =>
+                    d.AddressFamily == AddressFamily.InterNetwork || d.AddressFamily == AddressFamily.InterNetworkV6);
                 if (!hasIp || !hasGateway || !hasDns) return false;
 
                 return await IsInternetAliveAsync(ping).ConfigureAwait(false);
@@ -664,6 +715,7 @@ namespace WifiAnalyzerHotspot.Services
         public void StopActiveReconnect()
         {
             _reconnectCts?.Cancel();
+            _reconnectCts?.Dispose();
             _reconnectCts = null;
         }
 
@@ -792,28 +844,45 @@ namespace WifiAnalyzerHotspot.Services
             try
             {
                 var sw = Stopwatch.StartNew();
-                using var cts  = new CancellationTokenSource(timeoutMs);
-                using var req  = new HttpRequestMessage(HttpMethod.Head, url);
+                using var cts = new CancellationTokenSource(timeoutMs);
+                HttpMethod method = UseHttpHeadCaptivePortal ? HttpMethod.Head : HttpMethod.Get;
+                using var req = new HttpRequestMessage(method, url);
                 req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
                 req.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
                 using var resp = await _probeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+
+                if (method == HttpMethod.Head &&
+                    (resp.StatusCode == HttpStatusCode.MethodNotAllowed || resp.StatusCode == HttpStatusCode.Forbidden))
+                {
+                    using var getReq = new HttpRequestMessage(HttpMethod.Get, url);
+                    getReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+                    getReq.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
+                    using var getResp = await _probeClient.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                    sw.Stop();
+                    return InterpretProbeResponse(getResp, sw.Elapsed.TotalMilliseconds);
+                }
+
                 sw.Stop();
-
-                int code = (int)resp.StatusCode;
-                if (code == 301 || code == 302 || code == 307 || code == 308)
-                {
-                    string? loc = resp.Headers.Location?.ToString();
-                    return (sw.Elapsed.TotalMilliseconds, true, loc);
-                }
-
-                if (resp.IsSuccessStatusCode)
-                {
-                    return (sw.Elapsed.TotalMilliseconds, false, null);
-                }
-
-                return (-1, false, null);
+                return InterpretProbeResponse(resp, sw.Elapsed.TotalMilliseconds);
             }
             catch { return (-1, false, null); }
+        }
+
+        private static (double latencyMs, bool isCaptive, string? redirectUrl) InterpretProbeResponse(HttpResponseMessage resp, double elapsedMs)
+        {
+            int code = (int)resp.StatusCode;
+            if (AutoDetectCaptivePortalRedirect && (code == 301 || code == 302 || code == 307 || code == 308))
+            {
+                string? loc = resp.Headers.Location?.ToString();
+                return (elapsedMs, true, loc);
+            }
+
+            if (resp.IsSuccessStatusCode)
+            {
+                return (elapsedMs, false, null);
+            }
+
+            return (-1, false, null);
         }
 
         private static void Log(ConnectionStabilizerModel model, string message)
@@ -832,13 +901,17 @@ namespace WifiAnalyzerHotspot.Services
             await ProcessRunner.RunAsync(exe, args, timeoutMs: 8000).ConfigureAwait(false);
         }
 
-        /// <summary>Connects by SSID (not saved profile name) so renamed profiles still work.</summary>
+        /// <summary>Connects by SSID first, falling back to app-saved Secure Connect profile when Windows profile is absent.</summary>
         private static async Task ConnectToWifiAsync(string ssid, string adapterName)
         {
             if (string.IsNullOrWhiteSpace(ssid)) return;
             var args = new List<string> { "wlan", "connect", $"ssid={ssid}" };
             if (!string.IsNullOrEmpty(adapterName)) args.Add($"interface={adapterName}");
-            await RunCmdAsync("netsh", args.ToArray()).ConfigureAwait(false);
+            var procRes = await ProcessRunner.RunAsync("netsh", args.ToArray(), timeoutMs: 8000).ConfigureAwait(false);
+            if (!procRes.Completed || procRes.ExitCode != 0)
+            {
+                await SecureConnectService.ConnectToProfileAsync(ssid, adapterName).ConfigureAwait(false);
+            }
         }
 
         /// <summary>

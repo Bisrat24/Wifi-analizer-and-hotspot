@@ -23,14 +23,29 @@ namespace WifiAnalyzerHotspot.Services
                 var interfaces = NetworkInterface.GetAllNetworkInterfaces();
                 foreach (var ni in interfaces)
                 {
-                    if (ni.OperationalStatus == OperationalStatus.Up &&
-                        (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
-                         ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet))
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType != NetworkInterfaceType.Wireless80211 &&
+                        ni.NetworkInterfaceType != NetworkInterfaceType.Ethernet) continue;
+
+                    // Exclude SoftAP / Virtual / Tunnel adapters so Hotspot transit is not double-counted
+                    string desc = ni.Description ?? string.Empty;
+                    string name = ni.Name ?? string.Empty;
+                    if (desc.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                        desc.Contains("Direct", StringComparison.OrdinalIgnoreCase) ||
+                        desc.Contains("Loopback", StringComparison.OrdinalIgnoreCase) ||
+                        desc.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+                        desc.Contains("TAP-", StringComparison.OrdinalIgnoreCase) ||
+                        desc.Contains("Wintun", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("Local Area Connection*", StringComparison.OrdinalIgnoreCase) ||
+                        name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase))
                     {
-                        var stats = ni.GetIPv4Statistics();
-                        currentBytesRecv += stats.BytesReceived;
-                        currentBytesSent += stats.BytesSent;
+                        continue;
                     }
+
+                    // GetIPStatistics includes both IPv4 and IPv6 traffic
+                    var stats = ni.GetIPStatistics();
+                    currentBytesRecv += stats.BytesReceived;
+                    currentBytesSent += stats.BytesSent;
                 }
             }
             catch (Exception ex)

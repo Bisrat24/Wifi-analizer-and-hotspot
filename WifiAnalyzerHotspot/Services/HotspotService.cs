@@ -55,6 +55,56 @@ namespace WifiAnalyzerHotspot.Services
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _clientConsecutiveMisses = new(StringComparer.OrdinalIgnoreCase);
         private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
 
+        private static string _activeHotspotSubnetPrefix = "192.168.137.";
+        public static string ActiveHotspotSubnetPrefix => _activeHotspotSubnetPrefix;
+        public static string ActiveHotspotGatewayIp => _activeHotspotSubnetPrefix + "1";
+        public static string ActiveHotspotSubnetCidr => _activeHotspotSubnetPrefix + "0/24";
+
+        private static void UpdateActiveSubnetFromGateway(string? gatewayIp)
+        {
+            if (string.IsNullOrWhiteSpace(gatewayIp)) return;
+            var parts = gatewayIp.Trim().Split('.');
+            if (parts.Length == 4)
+            {
+                _activeHotspotSubnetPrefix = $"{parts[0]}.{parts[1]}.{parts[2]}.";
+            }
+        }
+
+        private static void SealBlockedClients(IEnumerable<HotspotClientInfo> clients, Dictionary<string, string> arpMap)
+        {
+            foreach (var client in clients)
+            {
+                string clean = HotspotModel.NormalizeMac(client.MacAddress);
+                if (IsClientBlocked(clean) && !string.IsNullOrEmpty(client.IpAddress) && client.IpAddress != "-")
+                {
+                    bool alreadySealed = false;
+                    lock (_blockedMacToIps)
+                    {
+                        if (_blockedMacToIps.TryGetValue(clean, out var knownIps) && knownIps.Contains(client.IpAddress))
+                            alreadySealed = true;
+                    }
+                    if (!alreadySealed)
+                        EnforceIpBlock(clean, client.IpAddress);
+                }
+            }
+
+            foreach (var kvp in arpMap)
+            {
+                string clean = HotspotModel.NormalizeMac(kvp.Key);
+                if (IsClientBlocked(clean) && !string.IsNullOrEmpty(kvp.Value) && kvp.Value != "-")
+                {
+                    bool alreadySealed = false;
+                    lock (_blockedMacToIps)
+                    {
+                        if (_blockedMacToIps.TryGetValue(clean, out var knownIps) && knownIps.Contains(kvp.Value))
+                            alreadySealed = true;
+                    }
+                    if (!alreadySealed)
+                        EnforceIpBlock(clean, kvp.Value);
+                }
+            }
+        }
+
         private static string EscapePowerShellString(string input)
         {
             if (string.IsNullOrEmpty(input)) return string.Empty;
@@ -167,7 +217,7 @@ namespace WifiAnalyzerHotspot.Services
         /// Uses direct in-process WinRT Tethering API (sub-10ms response) with active hardware SendARP link verification.
         /// Automatically detects and purges disconnected devices and prevents stale ARP cache ghosts.
         /// </summary>
-        public async Task<HotspotModel> GetStatusAsync(int activeChannel = 0, string activeBand = "", string activeInterfaceName = "", string configuredChoice = "")
+        public async Task<HotspotModel> GetStatusAsync(int activeChannel = 0, string activeBand = "", string activeInterfaceName = "", string configuredChoice = "", int bandSteeringSnrThreshold = 60)
         {
             return await Task.Run(async () =>
             {
@@ -212,6 +262,7 @@ namespace WifiAnalyzerHotspot.Services
                             // Determine Active Channel, Band, and Channel Description
                             if (model.State != HotspotState.On)
                             {
+                                _clientConsecutiveMisses.Clear();
                                 model.ActiveChannel = "Off";
                                 model.ActiveBand = model.Band;
                                 model.ChannelDescription = "Hotspot is stopped";
@@ -377,13 +428,14 @@ namespace WifiAnalyzerHotspot.Services
                                 }
                             }
 
-                            // Exclude blocked or manually disconnected clients
+                            // Auto-seal any blocked MAC found via WinRT or live ARP table, then exclude blocked/disconnected clients
+                            SealBlockedClients(candidateClients, arpMap);
                             candidateClients.RemoveAll(c => IsClientBlocked(c.MacAddress) || IsClientDisconnected(c.MacAddress));
 
                             // Verify reachability & prune disconnected devices
                             if (candidateClients.Count > 0)
                             {
-                                await EnrichClientSpeedAsync(candidateClients, model.ActiveBand);
+                                await EnrichClientSpeedAsync(candidateClients, model.ActiveBand, bandSteeringSnrThreshold);
                             }
 
                             // Only retain clients that are confirmed connected (prune disconnected ghosts)
@@ -431,14 +483,14 @@ namespace WifiAnalyzerHotspot.Services
                 }
 
                 // Fallback to PowerShell if native WinRT failed
-                return await GetStatusPowerShellAsync(activeChannel, activeBand, activeInterfaceName, configuredChoice);
+                return await GetStatusPowerShellAsync(activeChannel, activeBand, activeInterfaceName, configuredChoice, bandSteeringSnrThreshold);
             });
         }
 
         /// <summary>
         /// Fallback PowerShell query for Hotspot status if native WinRT fails.
         /// </summary>
-        private async Task<HotspotModel> GetStatusPowerShellAsync(int activeChannel = 0, string activeBand = "", string activeInterfaceName = "", string configuredChoice = "")
+        private async Task<HotspotModel> GetStatusPowerShellAsync(int activeChannel = 0, string activeBand = "", string activeInterfaceName = "", string configuredChoice = "", int bandSteeringSnrThreshold = 60)
         {
             return await Task.Run(async () =>
             {
@@ -652,58 +704,15 @@ if ($connectionProfile) {{
                         }
 
                         // Auto-detect and immediately seal any blocked MAC that reappeared or obtained an IP
-                        foreach (var client in model.Clients.ToList())
+                        SealBlockedClients(model.Clients, arpMap);
+                        foreach (var removeItem in model.Clients.Where(c => IsClientBlocked(c.MacAddress) || IsClientDisconnected(c.MacAddress)).ToList())
                         {
-                            string clean = HotspotModel.NormalizeMac(client.MacAddress);
-                            if (IsClientBlocked(clean))
-                            {
-                                if (!string.IsNullOrEmpty(client.IpAddress) && client.IpAddress != "-")
-                                {
-                                    bool alreadySealed = false;
-                                    lock (_blockedMacToIps)
-                                    {
-                                        if (_blockedMacToIps.TryGetValue(clean, out var knownIps) && knownIps.Contains(client.IpAddress))
-                                        {
-                                            alreadySealed = true;
-                                        }
-                                    }
-                                    if (!alreadySealed)
-                                    {
-                                        EnforceIpBlock(clean, client.IpAddress);
-                                    }
-                                }
-                                model.Clients.Remove(client);
-                            }
-                            else if (IsClientDisconnected(clean))
-                            {
-                                model.Clients.Remove(client);
-                            }
-                        }
-
-                        // Auto-detect blocked MACs appearing in the ARP table as well
-                        foreach (var kvp in arpMap)
-                        {
-                            string clean = HotspotModel.NormalizeMac(kvp.Key);
-                            if (IsClientBlocked(clean) && !string.IsNullOrEmpty(kvp.Value) && kvp.Value != "-")
-                            {
-                                bool alreadySealed = false;
-                                lock (_blockedMacToIps)
-                                {
-                                    if (_blockedMacToIps.TryGetValue(clean, out var knownIps) && knownIps.Contains(kvp.Value))
-                                    {
-                                        alreadySealed = true;
-                                    }
-                                }
-                                if (!alreadySealed)
-                                {
-                                    EnforceIpBlock(clean, kvp.Value);
-                                }
-                            }
+                            model.Clients.Remove(removeItem);
                         }
 
                         if (model.Clients.Count > 0)
                         {
-                            await EnrichClientSpeedAsync(model.Clients, model.ActiveBand);
+                            await EnrichClientSpeedAsync(model.Clients, model.ActiveBand, bandSteeringSnrThreshold);
                         }
 
                         var activeVerifiedClients = model.Clients.Where(c => c.Status != "Disconnected").ToList();
@@ -788,6 +797,7 @@ if ($connectionProfile) {{
         /// </summary>
         internal static string DetectOptimalIcsSubnet()
         {
+            string chosen = "192.168.137.1";
             try
             {
                 var interfaces = NetworkInterface.GetAllNetworkInterfaces()
@@ -805,21 +815,141 @@ if ($connectionProfile) {{
                             string ipStr = unicast.Address.ToString();
                             if (ipStr.StartsWith("192.168.137."))
                             {
-                                return "192.168.173.1";
+                                chosen = "192.168.173.1";
+                                UpdateActiveSubnetFromGateway(chosen);
+                                return chosen;
                             }
                         }
                     }
                 }
             }
             catch { }
-            return "192.168.137.1";
+            UpdateActiveSubnetFromGateway(chosen);
+            return chosen;
+        }
+
+        private static TetheringWiFiBand MapTetheringBand(string bandEnum) => bandEnum switch
+        {
+            "FiveGigahertz" => TetheringWiFiBand.FiveGigahertz,
+            "Auto" => TetheringWiFiBand.Auto,
+            _ => TetheringWiFiBand.TwoPointFourGigahertz
+        };
+
+        private static void EnsureHotspotRegistryAndTimers(string? chosenSubnet = null)
+        {
+            try
+            {
+                using (var icssvcKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Services\icssvc\Settings"))
+                {
+                    icssvcKey?.SetValue("PeerlessTimeoutEnabled", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    icssvcKey?.SetValue("PeerlessTimeout", 120, Microsoft.Win32.RegistryValueKind.DWord);
+                    icssvcKey?.SetValue("PublicConnectionTimeout", 1440, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                using (var saKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters", writable: true))
+                {
+                    if (saKey != null)
+                    {
+                        saKey.SetValue("PeerlessTimeoutEnabled", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                        saKey.SetValue("PeerlessTimeout", 120, Microsoft.Win32.RegistryValueKind.DWord);
+                        saKey.SetValue("PublicConnectionTimeout", 1440, Microsoft.Win32.RegistryValueKind.DWord);
+                        if (!string.IsNullOrWhiteSpace(chosenSubnet))
+                        {
+                            saKey.SetValue("ScopeAddress", chosenSubnet, Microsoft.Win32.RegistryValueKind.String);
+                            saKey.SetValue("StandaloneDhcpAddress", chosenSubnet, Microsoft.Win32.RegistryValueKind.String);
+                            saKey.SetValue("ScopeAddressBackup", chosenSubnet, Microsoft.Win32.RegistryValueKind.String);
+                        }
+                    }
+                }
+                using (var tcpKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", writable: true))
+                {
+                    tcpKey?.SetValue("IPEnableRouter", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+        }
+
+        private static async Task EnsureSharedAccessRunningAsync(bool restart)
+        {
+            string query = RunCommand("sc.exe", "query SharedAccess");
+            if (query.Contains("DISABLED", StringComparison.OrdinalIgnoreCase) ||
+                RunCommand("sc.exe", "qc SharedAccess").Contains("DISABLED", StringComparison.OrdinalIgnoreCase))
+            {
+                RunCommand("sc.exe", "config SharedAccess start= demand");
+            }
+
+            if (restart)
+            {
+                if (query.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                {
+                    RunCommand("net", "stop SharedAccess /y");
+                    await Task.Delay(400).ConfigureAwait(false);
+                }
+                RunCommand("net", "start SharedAccess");
+                await Task.Delay(400).ConfigureAwait(false);
+            }
+            else if (!query.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+            {
+                RunCommand("net", "start SharedAccess");
+                await Task.Delay(400).ConfigureAwait(false);
+            }
+        }
+
+        private static void EnsureHotspotFirewallRules()
+        {
+            RunCommand("netsh", "advfirewall firewall add rule name=\"WifiAnalyzer_Hotspot_DHCP\" dir=in action=allow protocol=UDP localport=67,68 profile=any");
+            RunCommand("netsh", "advfirewall firewall add rule name=\"WifiAnalyzer_Hotspot_DNS\" dir=in action=allow protocol=UDP localport=53 profile=any");
+        }
+
+        private static async Task<bool> WaitForTetheringStateAsync(NetworkOperatorTetheringManager mgr, TetheringOperationalState targetState, int maxMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < maxMs)
+            {
+                if (mgr.TetheringOperationalState == targetState) return true;
+                await Task.Delay(150).ConfigureAwait(false);
+            }
+            return mgr.TetheringOperationalState == targetState;
+        }
+
+        private static async Task<(bool success, string noteOrError)> ConfigureAccessPointInProcessAsync(
+            NetworkOperatorTetheringManager mgr, string ssid, string passphrase, string bandEnum)
+        {
+            var config = mgr.GetCurrentAccessPointConfiguration();
+            config.Ssid = ssid;
+            config.Passphrase = passphrase;
+
+            var requestedBand = MapTetheringBand(bandEnum);
+            bool fellBackTo24G = false;
+            config.Band = requestedBand;
+
+            try
+            {
+                await mgr.ConfigureAccessPointAsync(config).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch when (requestedBand != TetheringWiFiBand.TwoPointFourGigahertz)
+            {
+                fellBackTo24G = true;
+                config.Band = TetheringWiFiBand.TwoPointFourGigahertz;
+                await mgr.ConfigureAccessPointAsync(config).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+
+            var check = mgr.GetCurrentAccessPointConfiguration();
+            bool ssidOk = string.Equals(check.Ssid, ssid, StringComparison.Ordinal);
+            bool passMatch = string.Equals(check.Passphrase, passphrase, StringComparison.Ordinal);
+            bool passMasked = string.IsNullOrEmpty(check.Passphrase);
+            bool bandOk = fellBackTo24G || check.Band == requestedBand;
+            if (!ssidOk || !bandOk || (!passMatch && !passMasked))
+                return (false, "Access point credentials or band failed verification.");
+
+            string note = passMasked
+                ? "verified SSID and band (passphrase masked by OS)"
+                : "verified SSID, passphrase, and band";
+            return (true, note);
         }
 
         /// <summary>
         /// Saves custom SSID, password, and Wi-Fi band/channel configuration.
-        /// </summary>
-        /// <summary>
-        /// Configures the Mobile Hotspot. Wipes previous settings and creates fresh configuration from scratch.
+        /// Configures the Mobile Hotspot in-process via WinRT Tethering APIs.
         /// </summary>
         public async Task<(bool success, string message)> ConfigureHotspotAsync(string ssid, string passphrase, string bandOrChannel)
         {
@@ -830,158 +960,84 @@ if ($connectionProfile) {{
 
         private async Task<(bool success, string message)> ConfigureHotspotCoreAsync(string ssid, string passphrase, string bandOrChannel)
         {
-            return await Task.Run(() =>
+            if (string.IsNullOrWhiteSpace(ssid))
+                return (false, "SSID cannot be empty.");
+
+            if (string.IsNullOrWhiteSpace(passphrase) || passphrase.Length < 8 || passphrase.Length > 63)
+                return (false, "Password must be between 8 and 63 characters.");
+
+            string bandEnum = ResolveTetheringBandEnum(bandOrChannel);
+            try
             {
-                if (string.IsNullOrWhiteSpace(ssid))
-                    return (false, "SSID cannot be empty.");
-
-                if (string.IsNullOrWhiteSpace(passphrase) || passphrase.Length < 8 || passphrase.Length > 63)
-                    return (false, "Password must be between 8 and 63 characters.");
-
-                string bandEnum = ResolveTetheringBandEnum(bandOrChannel);
-
-                string safeSsid = EscapePowerShellString(ssid);
-                string safePass = EscapePowerShellString(passphrase);
-
-                bool wasRunning = false;
                 try
                 {
-                    var profile = GetActiveConnectionProfile();
-                    if (profile != null)
-                    {
-                        var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
-                        var state = mgr?.TetheringOperationalState;
-                        wasRunning = state == TetheringOperationalState.On || state == TetheringOperationalState.InTransition;
-                    }
+                    using var proc = Process.GetCurrentProcess();
+                    proc.PriorityClass = ProcessPriorityClass.High;
                 }
                 catch { }
 
-                string script = $@"
-try {{ [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High }} catch {{}}
-$connectionProfile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if (-not $connectionProfile) {{
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetConnectionProfiles()
-    if ($profiles) {{
-        foreach ($p in $profiles) {{
-            try {{
-                if ($p.GetNetworkConnectivityLevel() -ge 1) {{ $connectionProfile = $p; break }}
-            }} catch {{}}
-        }}
-        if (-not $connectionProfile -and $profiles.Count -gt 0) {{ $connectionProfile = $profiles[0] }}
-    }}
-}}
-if ($connectionProfile) {{
-    try {{
-        $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]::CreateFromConnectionProfile($connectionProfile)
+                var profile = GetActiveConnectionProfile();
+                if (profile == null)
+                    return (false, "No active network connection profile found");
 
-        # Stop previous tethering if currently running to release virtual adapter and clear previous state
-        if ($mgr.TetheringOperationalState -eq 1 -or $mgr.TetheringOperationalState -eq 3) {{
-            try {{
-                $stopOp = $mgr.StopTetheringAsync()
-                $wait = 0
-                while ($mgr.TetheringOperationalState -ne 2 -and $wait -lt 15) {{
-                    Start-Sleep -Milliseconds 100
-                    $wait++
-                }}
-            }} catch {{}}
-        }}
+                var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                if (mgr == null)
+                    return (false, "Failed to create Tethering Manager for active profile.");
 
-        # Create fresh access point configuration (wipes previous settings)
-        $config = $mgr.GetCurrentAccessPointConfiguration()
-        $config.Ssid = ""{safeSsid}""
-        $config.Passphrase = ""{safePass}""
-        
-        $requestedBand = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::{bandEnum}
-        $supported = $true
-        try {{
-            $supported = $mgr.IsBandSupported($requestedBand)
-        }} catch {{ $supported = $true }}
+                bool wasRunning = mgr.TetheringOperationalState == TetheringOperationalState.On ||
+                                  mgr.TetheringOperationalState == TetheringOperationalState.InTransition;
 
-        if ($supported) {{
-            $config.Band = $requestedBand
-        }} else {{
-            try {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz }} catch {{}}
-        }}
-        
-        $op = $mgr.ConfigureAccessPointAsync($config)
-        $cfgWait = 0
-        $cfgSynced = $false
-        $cfgNote = ''
-        while ($cfgWait -lt 30) {{
-            Start-Sleep -Milliseconds 100
-            try {{
-                $status = $op.Status
-                if ($status -eq 1) {{
-                    $check = $mgr.GetCurrentAccessPointConfiguration()
-                    $ssidOk = $check.Ssid -eq ""{safeSsid}""
-                    $passMatch = $check.Passphrase -eq ""{safePass}""
-                    $passMasked = [string]::IsNullOrEmpty($check.Passphrase)
-                    $bandOk = ($check.Band -eq $requestedBand) -or (-not $supported)
-                    if ($ssidOk -and $bandOk -and ($passMatch -or $passMasked)) {{
-                        $cfgSynced = $true
-                        $cfgNote = if ($passMasked) {{ 'verified SSID and band (passphrase masked by OS)' }} else {{ 'verified SSID, passphrase, and band' }}
-                        break
-                    }}
-                }} elseif ($status -eq 2 -or $status -eq 3) {{
-                    break
-                }}
-            }} catch {{}}
-            $cfgWait++
-        }}
-        
-        if ($cfgSynced) {{
-            @{{ Result = 'Success'; Note = $cfgNote }} | ConvertTo-Json -Compress
-        }} else {{
-            @{{ Result = 'Error'; Error = 'Access point configuration timed out or credentials failed to verify after 3s' }} | ConvertTo-Json -Compress
-        }}
-    }} catch {{
-        @{{ Result = 'Error'; Error = $_.Exception.Message }} | ConvertTo-Json -Compress
-    }}
-}} else {{
-    @{{ Result = 'Error'; Error = 'No active network connection profile found' }} | ConvertTo-Json -Compress
-}}
-";
-                string json = RunPowerShell(script);
-                try
+                if (wasRunning)
                 {
-                    var res = JsonSerializer.Deserialize<OperationResultJson>(json);
-                    if (res?.Result == "Success")
+                    try
                     {
-                        string detail = string.IsNullOrWhiteSpace(res.Note) ? "SSID and band verified." : res.Note;
-                        if (wasRunning)
-                        {
-                            var restart = StartHotspotCoreAsync().GetAwaiter().GetResult();
-                            if (!restart.success)
-                                return (false, $"Configuration applied but the hotspot could not be restarted: {restart.message}");
-                            return (true, $"Hotspot reconfigured and restarted. {detail}");
-                        }
-                        return (true, $"Hotspot configuration saved. {detail}");
+                        await mgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
                     }
-                    return (false, res?.Error ?? "Configuration failed.");
+                    catch { }
+                    await WaitForTetheringStateAsync(mgr, TetheringOperationalState.Off, 2500).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+
+                var (ok, noteOrError) = await ConfigureAccessPointInProcessAsync(mgr, ssid, passphrase, bandEnum).ConfigureAwait(false);
+                if (!ok)
+                    return (false, noteOrError);
+
+                if (wasRunning)
                 {
-                    return (false, ex.Message);
+                    var restart = await StartHotspotCoreAsync().ConfigureAwait(false);
+                    if (!restart.success)
+                        return (false, $"Configuration applied but the hotspot could not be restarted: {restart.message}");
+                    return (true, $"Hotspot reconfigured and restarted. {noteOrError}");
                 }
-            });
+                return (true, $"Hotspot configuration saved. {noteOrError}");
+            }
+            catch (Exception ex)
+            {
+                return (false, ex.Message);
+            }
         }
 
         private static void StageIcsRestore()
         {
             try
             {
-                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters");
-                if (key == null) return;
                 const string path = @"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters";
                 var lines = new List<string>();
-                foreach (var name in new[] { "ScopeAddress", "StandaloneDhcpAddress", "ScopeAddressBackup" })
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters");
+                if (key != null)
                 {
-                    string value = SystemRestoreService.Escape(key.GetValue(name) as string);
-                    lines.Add($"try {{ Set-ItemProperty -Path '{path}' -Name '{name}' -Value '{value}' -ErrorAction SilentlyContinue }} catch {{}}");
+                    foreach (var name in new[] { "ScopeAddress", "StandaloneDhcpAddress", "ScopeAddressBackup" })
+                    {
+                        string value = SystemRestoreService.Escape(key.GetValue(name) as string);
+                        lines.Add($"try {{ Set-ItemProperty -Path '{path}' -Name '{name}' -Value '{value}' -ErrorAction SilentlyContinue }} catch {{}}");
+                    }
                 }
                 using var svcKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\SharedAccess");
                 if (svcKey?.GetValue("Start") is int startValue)
                     lines.Add($"try {{ Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess' -Name 'Start' -Value {startValue} -Type DWord -ErrorAction SilentlyContinue }} catch {{}}");
+                using var tcpKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters");
+                if (tcpKey?.GetValue("IPEnableRouter") is int routerVal)
+                    lines.Add($"try {{ Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'IPEnableRouter' -Value {routerVal} -Type DWord -ErrorAction SilentlyContinue }} catch {{}}");
+                lines.Add("try { netsh advfirewall firewall delete rule name='WifiAnalyzer_Hotspot_DHCP' | Out-Null; netsh advfirewall firewall delete rule name='WifiAnalyzer_Hotspot_DNS' | Out-Null } catch {}");
                 SystemRestoreService.Stage("Ics", string.Join(Environment.NewLine, lines));
             }
             catch { }
@@ -989,88 +1045,22 @@ if ($connectionProfile) {{
 
         /// <summary>
         /// Optimizes and repairs Windows Internet Connection Sharing (ICS) DHCP settings for the Mobile Hotspot.
-        /// Ensures SharedAccess service is running, sets optimal 192.168.137.1 scope, and clears stale ARP leases.
+        /// Ensures SharedAccess service is running, sets optimal subnet scope, and clears stale ARP leases.
         /// </summary>
         public async Task<(bool success, string message)> OptimizeHotspotDhcpAsync()
         {
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
-                StageIcsRestore();
-                string chosenSubnet = DetectOptimalIcsSubnet();
-                string script = $@"
-try {{
-    # 1. Ensure SharedAccess (ICS / DHCP) service is enabled and started
-    $svc = Get-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-    if ($svc) {{
-        if ($svc.StartType -eq 'Disabled') {{
-            Set-Service -Name 'SharedAccess' -StartupType Manual -ErrorAction SilentlyContinue
-        }}
-        if ($svc.Status -ne 'Running') {{
-            Start-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-        }}
-    }}
-
-    # 2. Configure conflict-free standard DHCP scope ({chosenSubnet}/24)
-    $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters'
-    if (Test-Path $regPath) {{
-        try {{
-            Set-ItemProperty -Path $regPath -Name 'ScopeAddress' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $regPath -Name 'StandaloneDhcpAddress' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $regPath -Name 'ScopeAddressBackup' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-        }} catch {{}}
-    }}
-
-    # 3. Ensure incoming DHCP (UDP 67/68) and DNS (UDP 53) are allowed through Windows Firewall
-    try {{
-        netsh advfirewall firewall add rule name='WifiAnalyzer_Hotspot_DHCP' dir=in action=allow protocol=UDP localport=67,68 profile=any | Out-Null
-        netsh advfirewall firewall add rule name='WifiAnalyzer_Hotspot_DNS' dir=in action=allow protocol=UDP localport=53 profile=any | Out-Null
-    }} catch {{}}
-
-    # 4. Enable IPv4 packet routing / forwarding in kernel
-    try {{
-        Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'IPEnableRouter' -Value 1 -Type DWord -ErrorAction SilentlyContinue
-    }} catch {{}}
-
-    # 5. Disable Windows Mobile Hotspot peerless timeout (auto-shutdown when 0 users connected)
-    # PeerlessTimeoutEnabled = 0 disables the auto-shutoff completely; PeerlessTimeout = 120m fallback
-    try {{
-        $icssvcPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\icssvc\Settings'
-        if (-not (Test-Path $icssvcPath)) {{ New-Item -Path $icssvcPath -Force -ErrorAction SilentlyContinue | Out-Null }}
-        if (Test-Path $icssvcPath) {{
-            Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $icssvcPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-        }}
-        if (Test-Path $regPath) {{
-            Set-ItemProperty -Path $regPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $regPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $regPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-        }}
-        Get-NetAdapter | ForEach-Object {{
-            Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue
-        }}
-    }} catch {{}}
-
-    # 6. Clear any stale ARP cache for the hotspot subnet
-    try {{
-        netsh interface ip delete arpcache | Out-Null
-    }} catch {{}}
-
-    @{{ Result = 'Success' }} | ConvertTo-Json -Compress
-}} catch {{
-    @{{ Result = 'Error'; Error = $_.Exception.Message }} | ConvertTo-Json -Compress
-}}
-";
-                string json = RunPowerShell(script);
                 try
                 {
-                    var res = JsonSerializer.Deserialize<OperationResultJson>(json);
-                    if (res?.Result == "Success")
-                    {
-                        string note = chosenSubnet != "192.168.137.1" ? " (Subnet collision resolved -> 192.168.173.1)" : "";
-                        return (true, $"DHCP scope ({chosenSubnet}){note}, 24/7 idle timeout disabled, firewall rules & SharedAccess verified!");
-                    }
-                    return (false, res?.Error ?? "DHCP optimization check finished.");
+                    StageIcsRestore();
+                    string chosenSubnet = DetectOptimalIcsSubnet();
+                    EnsureHotspotRegistryAndTimers(chosenSubnet);
+                    await EnsureSharedAccessRunningAsync(restart: false).ConfigureAwait(false);
+                    EnsureHotspotFirewallRules();
+                    RunCommand("netsh", "interface ip delete arpcache");
+                    string note = chosenSubnet != "192.168.137.1" ? $" (Subnet collision resolved -> {chosenSubnet})" : "";
+                    return (true, $"DHCP scope ({chosenSubnet}){note}, 24/7 idle timeout disabled, firewall rules & SharedAccess verified!");
                 }
                 catch (Exception ex)
                 {
@@ -1093,7 +1083,7 @@ try {{
 
         private async Task<(bool success, string message)> ResetAndRecreateHotspotCoreAsync(string ssid, string passphrase, string bandOrChannel)
         {
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
                 StageIcsRestore();
                 if (string.IsNullOrWhiteSpace(ssid))
@@ -1105,197 +1095,54 @@ try {{
                 string bandEnum = ResolveTetheringBandEnum(bandOrChannel);
                 string chosenSubnet = DetectOptimalIcsSubnet();
 
-                string safeSsid = EscapePowerShellString(ssid);
-                string safePass = EscapePowerShellString(passphrase);
-
-                string script = $@"
-$ErrorActionPreference = 'SilentlyContinue'
-
-# 1. Stop existing tethering cleanly if active or transitioning
-$connectionProfile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if (-not $connectionProfile) {{
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetConnectionProfiles()
-    if ($profiles) {{
-        foreach ($p in $profiles) {{
-            try {{
-                if ($p.GetNetworkConnectivityLevel() -ge 1) {{ $connectionProfile = $p; break }}
-            }} catch {{}}
-        }}
-        if (-not $connectionProfile -and $profiles.Count -gt 0) {{ $connectionProfile = $profiles[0] }}
-    }}
-}}
-
-if ($connectionProfile) {{
-    try {{
-        $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]::CreateFromConnectionProfile($connectionProfile)
-        if ($mgr.TetheringOperationalState -eq 1 -or $mgr.TetheringOperationalState -eq 3) {{
-            $stopOp = $mgr.StopTetheringAsync()
-            $stopWait = 0
-            while ($mgr.TetheringOperationalState -ne 2 -and $stopWait -lt 30) {{
-                Start-Sleep -Milliseconds 100
-                $stopWait++
-            }}
-        }}
-    }} catch {{}}
-}}
-
-# 2. Reset and ensure SharedAccess (ICS / DHCP) service is healthy
-try {{
-    $svc = Get-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-    if ($svc) {{
-        if ($svc.StartType -eq 'Disabled') {{
-            Set-Service -Name 'SharedAccess' -StartupType Manual -ErrorAction SilentlyContinue
-        }}
-        if ($svc.Status -eq 'Running') {{
-            Stop-Service -Name 'SharedAccess' -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 400
-        }}
-    }}
-
-    $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters'
-    if (Test-Path $regPath) {{
-        Set-ItemProperty -Path $regPath -Name 'ScopeAddress' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $regPath -Name 'StandaloneDhcpAddress' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $regPath -Name 'ScopeAddressBackup' -Value '{chosenSubnet}' -ErrorAction SilentlyContinue
-    }}
-
-    # Ensure firewall allows incoming DHCP and DNS
-    netsh advfirewall firewall add rule name='WifiAnalyzer_Hotspot_DHCP' dir=in action=allow protocol=UDP localport=67,68 profile=any | Out-Null
-    netsh advfirewall firewall add rule name='WifiAnalyzer_Hotspot_DNS' dir=in action=allow protocol=UDP localport=53 profile=any | Out-Null
-    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name 'IPEnableRouter' -Value 1 -Type DWord -ErrorAction SilentlyContinue
-
-    # Enforce 24/7 Zero Idle Timeout
-    $icssvcPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\icssvc\Settings'
-    if (-not (Test-Path $icssvcPath)) {{ New-Item -Path $icssvcPath -Force -ErrorAction SilentlyContinue | Out-Null }}
-    if (Test-Path $icssvcPath) {{
-        Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $icssvcPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-    }}
-    if (Test-Path $regPath) {{
-        Set-ItemProperty -Path $regPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $regPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $regPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-    }}
-
-    Start-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-}} catch {{}}
-
-# Clear ARP cache
-try {{ netsh interface ip delete arpcache | Out-Null }} catch {{}}
-
-# 3. Re-acquire active connection profile
-$connectionProfile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if (-not $connectionProfile) {{
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetConnectionProfiles()
-    if ($profiles) {{
-        foreach ($p in $profiles) {{
-            try {{
-                if ($p.GetNetworkConnectivityLevel() -ge 1) {{ $connectionProfile = $p; break }}
-            }} catch {{}}
-        }}
-        if (-not $connectionProfile -and $profiles.Count -gt 0) {{ $connectionProfile = $profiles[0] }}
-    }}
-}}
-
-if (-not $connectionProfile) {{
-    @{{ Result = 'Error'; Error = 'No active network profile available to host hotspot.' }} | ConvertTo-Json -Compress
-    return
-}}
-
-try {{
-    $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]::CreateFromConnectionProfile($connectionProfile)
-
-    # 4. Configure Access Point with fresh SSID, passphrase, and band
-    $config = $mgr.GetCurrentAccessPointConfiguration()
-    $config.Ssid = ""{safeSsid}""
-    $config.Passphrase = ""{safePass}""
-
-    $requestedBand = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::{bandEnum}
-    $supported = $true
-    try {{
-        $supported = $mgr.IsBandSupported($requestedBand)
-    }} catch {{ $supported = $true }}
-
-    if ($supported) {{
-        $config.Band = $requestedBand
-    }} else {{
-        try {{ $config.Band = [Windows.Networking.NetworkOperators.TetheringWiFiBand]::TwoPointFourGigahertz }} catch {{}}
-    }}
-
-    $cfgOp = $mgr.ConfigureAccessPointAsync($config)
-    $cfgWait = 0
-    $cfgSynced = $false
-    while ($cfgWait -lt 30) {{
-        Start-Sleep -Milliseconds 100
-        try {{
-            $status = $cfgOp.Status
-            if ($status -eq 1) {{
-                $check = $mgr.GetCurrentAccessPointConfiguration()
-                $ssidOk = $check.Ssid -eq ""{safeSsid}""
-                $passMatch = $check.Passphrase -eq ""{safePass}""
-                $passMasked = [string]::IsNullOrEmpty($check.Passphrase)
-                $bandOk = ($check.Band -eq $requestedBand) -or (-not $supported)
-                if ($ssidOk -and $bandOk -and ($passMatch -or $passMasked)) {{
-                    $cfgSynced = $true
-                    break
-                }}
-            }} elseif ($status -eq 2 -or $status -eq 3) {{
-                break
-            }}
-        }} catch {{}}
-        $cfgWait++
-    }}
-
-    if (-not $cfgSynced) {{
-        @{{ Result = 'Error'; Error = 'Access point configuration timed out or credentials/band failed to verify after 3s.' }} | ConvertTo-Json -Compress
-        return
-    }}
-
-    # 5. Start Tethering cleanly and poll operational state
-    if ($mgr.TetheringOperationalState -eq 1) {{
-        @{{ Result = 'Success' }} | ConvertTo-Json -Compress
-        return
-    }}
-
-    $startOp = $mgr.StartTetheringAsync()
-
-    # Poll TetheringOperationalState until On (1) for up to 15 seconds
-    $waitCount = 0
-    while ($mgr.TetheringOperationalState -ne 1 -and $waitCount -lt 60) {{
-        Start-Sleep -Milliseconds 250
-        $waitCount++
-    }}
-
-    # If still in transition at 15s mark, wait up to 5s more
-    if ($mgr.TetheringOperationalState -eq 3) {{
-        $extraCount = 0
-        while ($mgr.TetheringOperationalState -eq 3 -and $extraCount -lt 20) {{
-            Start-Sleep -Milliseconds 250
-            $extraCount++
-        }}
-    }}
-
-    if ($mgr.TetheringOperationalState -eq 1) {{
-        @{{ Result = 'Success' }} | ConvertTo-Json -Compress
-    }} else {{
-        @{{ Result = 'Error'; Error = ""Timed out starting Hotspot after reset (Operational state: $($mgr.TetheringOperationalState))."" }} | ConvertTo-Json -Compress
-    }}
-}} catch {{
-    @{{ Result = 'Error'; Error = $_.Exception.Message }} | ConvertTo-Json -Compress
-}}
-";
-                string json = RunPowerShell(script, 30000);
                 try
                 {
-                    var res = JsonSerializer.Deserialize<OperationResultJson>(json);
-                    if (res?.Result == "Success")
+                    var initialProfile = GetActiveConnectionProfile();
+                    if (initialProfile != null)
                     {
-                        _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true));
-                        return (true, "Hotspot completely reset, DHCP repaired (192.168.137.1), and restarted with Highest PC Priority!");
+                        var stopMgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(initialProfile);
+                        if (stopMgr != null &&
+                            (stopMgr.TetheringOperationalState == TetheringOperationalState.On ||
+                             stopMgr.TetheringOperationalState == TetheringOperationalState.InTransition))
+                        {
+                            try { await stopMgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+                            await WaitForTetheringStateAsync(stopMgr, TetheringOperationalState.Off, 3000).ConfigureAwait(false);
+                        }
                     }
-                    return (false, string.IsNullOrEmpty(res?.Error) ? "Reset finished but start could not be verified." : res.Error);
+
+                    EnsureHotspotRegistryAndTimers(chosenSubnet);
+                    await EnsureSharedAccessRunningAsync(restart: true).ConfigureAwait(false);
+                    EnsureHotspotFirewallRules();
+                    RunCommand("netsh", "interface ip delete arpcache");
+
+                    var profile = GetActiveConnectionProfile();
+                    if (profile == null)
+                        return (false, "No active network profile available to host hotspot.");
+
+                    var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                    if (mgr == null)
+                        return (false, "Failed to create Tethering Manager for active profile.");
+
+                    var (cfgOk, cfgError) = await ConfigureAccessPointInProcessAsync(mgr, ssid, passphrase, bandEnum).ConfigureAwait(false);
+                    if (!cfgOk)
+                        return (false, cfgError);
+
+                    if (mgr.TetheringOperationalState != TetheringOperationalState.On)
+                    {
+                        var startRes = await mgr.StartTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 15000).ConfigureAwait(false);
+                        if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
+                            await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 5000).ConfigureAwait(false);
+
+                        if (mgr.TetheringOperationalState != TetheringOperationalState.On)
+                        {
+                            string extra = startRes.Status != TetheringOperationStatus.Success ? $" ({startRes.Status}: {startRes.AdditionalErrorMessage})" : "";
+                            return (false, $"Timed out starting Hotspot after reset (Operational state: {mgr.TetheringOperationalState}){extra}.");
+                        }
+                    }
+
+                    _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
+                    return (true, $"Hotspot completely reset, DHCP repaired ({chosenSubnet}), and restarted with Highest PC Priority!");
                 }
                 catch (Exception ex)
                 {
@@ -1317,7 +1164,7 @@ try {{
 
         private async Task<(bool success, string message)> StartHotspotCoreAsync()
         {
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
                 lock (_clientDataUsageMap)
                 {
@@ -1331,129 +1178,49 @@ try {{
                 }
                 _appliedPriorities.Clear();
                 _appliedQosLimits.Clear();
-                _pausedClients.Clear();
+                _clientConsecutiveMisses.Clear();
 
-                string script = @"
-$ErrorActionPreference = 'SilentlyContinue'
-
-# Elevate hotspot creation process to High priority
-try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High } catch {}
-
-# 1. Ensure SharedAccess service is running
-try {
-    $svc = Get-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-    if ($svc) {
-        if ($svc.StartType -eq 'Disabled') {
-            Set-Service -Name 'SharedAccess' -StartupType Manual -ErrorAction SilentlyContinue
-        }
-        if ($svc.Status -ne 'Running') {
-            Start-Service -Name 'SharedAccess' -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 400
-        }
-    }
-} catch {}
-
-# 1b. Enforce 24/7 Zero Idle Timeout (PeerlessTimeoutEnabled = 0, PeerlessTimeout = 120m)
-try {
-    $icssvcPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\icssvc\Settings'
-    if (-not (Test-Path $icssvcPath)) { New-Item -Path $icssvcPath -Force -ErrorAction SilentlyContinue | Out-Null }
-    if (Test-Path $icssvcPath) {
-        Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $icssvcPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $icssvcPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-    }
-    $saPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters'
-    if (Test-Path $saPath) {
-        Set-ItemProperty -Path $saPath -Name 'PeerlessTimeoutEnabled' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $saPath -Name 'PeerlessTimeout' -Value 120 -Type DWord -ErrorAction SilentlyContinue
-        Set-ItemProperty -Path $saPath -Name 'PublicConnectionTimeout' -Value 1440 -Type DWord -ErrorAction SilentlyContinue
-    }
-} catch {}
-
-# 2. Acquire active Internet connection profile
-$connectionProfile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if (-not $connectionProfile) {
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetConnectionProfiles()
-    if ($profiles) {
-        foreach ($p in $profiles) {
-            try {
-                if ($p.GetNetworkConnectivityLevel() -ge 1) { $connectionProfile = $p; break }
-            } catch {}
-        }
-        if (-not $connectionProfile -and $profiles.Count -gt 0) { $connectionProfile = $profiles[0] }
-    }
-}
-
-if (-not $connectionProfile) {
-    @{ Result = 'Error'; Error = 'No active network connection profile found.' } | ConvertTo-Json -Compress
-    return
-}
-
-try {
-    $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]::CreateFromConnectionProfile($connectionProfile)
-    if (-not $mgr) {
-        @{ Result = 'Error'; Error = 'Failed to create Tethering Manager for active profile.' } | ConvertTo-Json -Compress
-        return
-    }
-    
-    # If already running, return success immediately
-    if ($mgr.TetheringOperationalState -eq 1) {
-        @{ Result = 'Success' } | ConvertTo-Json -Compress
-        return
-    }
-
-    # If in transition, wait up to 4s for it to settle into Off (2) or On (1)
-    if ($mgr.TetheringOperationalState -eq 3) {
-        $waitSettle = 0
-        while ($mgr.TetheringOperationalState -eq 3 -and $waitSettle -lt 20) {
-            Start-Sleep -Milliseconds 200
-            $waitSettle++
-        }
-        if ($mgr.TetheringOperationalState -eq 1) {
-            @{ Result = 'Success' } | ConvertTo-Json -Compress
-            return
-        }
-    }
-
-    # Start tethering cleanly (single invocation)
-    $startOp = $mgr.StartTetheringAsync()
-
-    # Poll TetheringOperationalState until On (1) for up to 15 seconds
-    $waitCount = 0
-    while ($mgr.TetheringOperationalState -ne 1 -and $waitCount -lt 60) {
-        Start-Sleep -Milliseconds 250
-        $waitCount++
-    }
-
-    # If still in transition at 15s mark, wait up to 5s more
-    if ($mgr.TetheringOperationalState -eq 3) {
-        $extraCount = 0
-        while ($mgr.TetheringOperationalState -eq 3 -and $extraCount -lt 20) {
-            Start-Sleep -Milliseconds 250
-            $extraCount++
-        }
-    }
-
-    if ($mgr.TetheringOperationalState -eq 1) {
-        @{ Result = 'Success' } | ConvertTo-Json -Compress
-    } else {
-        @{ Result = 'Error'; Error = ""Timed out starting Mobile Hotspot (Operational state: $($mgr.TetheringOperationalState))."" } | ConvertTo-Json -Compress
-    }
-} catch {
-    @{ Result = 'Error'; Error = $_.Exception.Message } | ConvertTo-Json -Compress
-}
-";
-                string json = RunPowerShell(script, 25000);
                 try
                 {
-                    var res = JsonSerializer.Deserialize<OperationResultJson>(json);
-                    if (res?.Result == "Success")
+                    try
                     {
-                        App.AcquireSystemWakeLock();
-                        _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true));
-                        return (true, "Mobile Hotspot is now ACTIVE (24/7 Never-Stop Engine • Highest PC Priority)!");
+                        using var proc = Process.GetCurrentProcess();
+                        proc.PriorityClass = ProcessPriorityClass.High;
                     }
-                    return (false, string.IsNullOrEmpty(res?.Error) ? "Failed to start Hotspot." : res.Error);
+                    catch { }
+
+                    EnsureHotspotRegistryAndTimers();
+                    await EnsureSharedAccessRunningAsync(restart: false).ConfigureAwait(false);
+
+                    var profile = GetActiveConnectionProfile();
+                    if (profile == null)
+                        return (false, "No active network connection profile found.");
+
+                    var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                    if (mgr == null)
+                        return (false, "Failed to create Tethering Manager for active profile.");
+
+                    if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
+                    {
+                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 4000).ConfigureAwait(false);
+                    }
+
+                    if (mgr.TetheringOperationalState != TetheringOperationalState.On)
+                    {
+                        var startRes = await mgr.StartTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 15000).ConfigureAwait(false);
+                        if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
+                            await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 5000).ConfigureAwait(false);
+
+                        if (mgr.TetheringOperationalState != TetheringOperationalState.On)
+                        {
+                            string extra = startRes.Status != TetheringOperationStatus.Success ? $" ({startRes.Status}: {startRes.AdditionalErrorMessage})" : "";
+                            return (false, $"Timed out starting Mobile Hotspot (Operational state: {mgr.TetheringOperationalState}){extra}.");
+                        }
+                    }
+
+                    _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
+                    return (true, "Mobile Hotspot is now ACTIVE (24/7 Never-Stop Engine • Highest PC Priority)!");
                 }
                 catch (Exception ex)
                 {
@@ -1463,20 +1230,25 @@ try {
         }
 
         /// <summary>
-        /// Sends an anti-idle heartbeat packet across the hotspot virtual adapter to reset
-        /// Windows kernel inactivity timers and keep the SoftAP broadcasting when 0 clients are connected.
+        /// Refreshes tethering state and enforces 24/7 peerless-timeout registry values
+        /// to prevent Windows from shutting down the SoftAP when 0 clients are connected.
         /// </summary>
-        public static async Task SendAntiIdlePulseAsync(string gatewayIp)
+        public static Task SendAntiIdlePulseAsync(string gatewayIp)
         {
-            try
+            return Task.Run(() =>
             {
-                if (string.IsNullOrWhiteSpace(gatewayIp)) gatewayIp = "192.168.137.1";
-                using var udp = new System.Net.Sockets.UdpClient();
-                udp.Client.SendTimeout = 400;
-                byte[] pulse = new byte[] { 0x48, 0x4F, 0x54, 0x53, 0x50, 0x4F, 0x54 }; // "HOTSPOT"
-                await udp.SendAsync(pulse, pulse.Length, gatewayIp, 9);
-            }
-            catch { }
+                try
+                {
+                    EnsureHotspotRegistryAndTimers();
+                    var profile = GetActiveConnectionProfile();
+                    if (profile != null)
+                    {
+                        var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                        _ = mgr?.GetCurrentAccessPointConfiguration();
+                    }
+                }
+                catch { }
+            });
         }
 
         /// <summary>
@@ -1491,7 +1263,7 @@ try {
 
         private async Task<(bool success, string message)> StopHotspotCoreAsync()
         {
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
                 lock (_clientDataUsageMap)
                 {
@@ -1506,57 +1278,28 @@ try {
                 _appliedPriorities.Clear();
                 _appliedQosLimits.Clear();
                 _pausedClients.Clear();
+                _clientConsecutiveMisses.Clear();
 
-                string script = @"
-$ErrorActionPreference = 'SilentlyContinue'
-$connectionProfile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if (-not $connectionProfile) {
-    $profiles = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetConnectionProfiles()
-    if ($profiles) {
-        foreach ($p in $profiles) {
-            try {
-                if ($p.GetNetworkConnectivityLevel() -ge 1) { $connectionProfile = $p; break }
-            } catch {}
-        }
-        if (-not $connectionProfile -and $profiles.Count -gt 0) { $connectionProfile = $profiles[0] }
-    }
-}
-if ($connectionProfile) {
-    try {
-        $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType=WindowsRuntime]::CreateFromConnectionProfile($connectionProfile)
-        
-        # Stop tethering if active or in transition
-        if ($mgr.TetheringOperationalState -eq 1 -or $mgr.TetheringOperationalState -eq 3) {
-            $op = $mgr.StopTetheringAsync()
-            
-            # Poll state until Off (2)
-            $count = 0
-            while ($mgr.TetheringOperationalState -ne 2 -and $count -lt 40) {
-                Start-Sleep -Milliseconds 150
-                $count++
-            }
-        }
-        
-        # Settle delay so virtual adapter unbinds cleanly
-        Start-Sleep -Milliseconds 300
-        @{ Result = 'Success' } | ConvertTo-Json -Compress
-    } catch {
-        @{ Result = 'Error'; Error = $_.Exception.Message } | ConvertTo-Json -Compress
-    }
-} else {
-    @{ Result = 'Error'; Error = 'No active network connection profile found' } | ConvertTo-Json -Compress
-}
-";
-                string json = RunPowerShell(script, 15000);
                 try
                 {
-                    _priorityService.ReleaseHighestPriority();
-                    var res = JsonSerializer.Deserialize<OperationResultJson>(json);
-                    if (res?.Result == "Success")
+                    var profile = GetActiveConnectionProfile();
+                    if (profile == null)
+                        return (false, "No active network connection profile found");
+
+                    var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                    if (mgr == null)
+                        return (false, "Failed to create Tethering Manager for active profile.");
+
+                    if (mgr.TetheringOperationalState == TetheringOperationalState.On ||
+                        mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
                     {
-                        return (true, "Mobile Hotspot stopped.");
+                        await mgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.Off, 6000).ConfigureAwait(false);
+                        await Task.Delay(300).ConfigureAwait(false);
                     }
-                    return (false, string.IsNullOrEmpty(res?.Error) ? "Failed to stop Hotspot." : res.Error);
+
+                    await _priorityService.ReleaseHighestPriorityAsync().ConfigureAwait(false);
+                    return (true, "Mobile Hotspot stopped.");
                 }
                 catch (Exception ex)
                 {
@@ -1567,7 +1310,7 @@ if ($connectionProfile) {
 
         public async Task<(bool success, string message)> OptimizePriorityAsync()
         {
-            var res = await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true);
+            var res = await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr);
             return (res.success, res.details);
         }
 
@@ -1717,6 +1460,7 @@ if ($connectionProfile) {
                 bool hasHotspotIp = false;
 
                 var ifaces = NetworkInterface.GetAllNetworkInterfaces();
+                string expectedGateway = ActiveHotspotGatewayIp;
                 foreach (var ni in ifaces)
                 {
                     if (ni.OperationalStatus == OperationalStatus.Up)
@@ -1729,8 +1473,10 @@ if ($connectionProfile) {
                             var ipProps = ni.GetIPProperties();
                             foreach (var addr in ipProps.UnicastAddresses)
                             {
-                                if (addr.Address.ToString() == "192.168.137.1")
+                                string addrStr = addr.Address.ToString();
+                                if (addrStr == expectedGateway || addrStr == "192.168.137.1" || addrStr == "192.168.173.1")
                                 {
+                                    UpdateActiveSubnetFromGateway(addrStr);
                                     hasHotspotIp = true;
                                     break;
                                 }
@@ -1746,7 +1492,7 @@ if ($connectionProfile) {
 
                 if (!hasHotspotIp)
                 {
-                    return (false, "Hotspot IP 192.168.137.1 unassigned (DHCP/ICS scope lost)");
+                    return (false, $"Hotspot IP {expectedGateway} unassigned (DHCP/ICS scope lost)");
                 }
 
                 return (true, "Infrastructure healthy");
@@ -1765,7 +1511,7 @@ if ($connectionProfile) {
         /// by client Wi-Fi chips, followed by fast Ping/TCP fallback.
         /// Unresponsive/ghost devices are flagged Disconnected after 2 failed checks and purged.
         /// </summary>
-        private async Task EnrichClientSpeedAsync(IEnumerable<HotspotClientInfo> clients, string activeBand)
+        private async Task EnrichClientSpeedAsync(IEnumerable<HotspotClientInfo> clients, string activeBand, int bandSteeringSnrThreshold = 60)
         {
             var clientList = clients.ToList();
             if (clientList.Count == 0) return;
@@ -1898,7 +1644,7 @@ if ($connectionProfile) {
                         _ => 35
                     };
                     client.SnrEstimate = snr;
-                    client.UpdateSteeringStatus();
+                    client.UpdateSteeringStatus(bandSteeringSnrThreshold);
                 }
                 else
                 {
@@ -1960,7 +1706,7 @@ if ($connectionProfile) {
                                 _ => 35
                             };
                             client.SnrEstimate = snr;
-                            client.UpdateSteeringStatus();
+                            client.UpdateSteeringStatus(bandSteeringSnrThreshold);
                         }
                     }
                     else
@@ -1969,7 +1715,7 @@ if ($connectionProfile) {
                         int misses = _clientConsecutiveMisses.GetValueOrDefault(normMac, 0) + 1;
                         _clientConsecutiveMisses[normMac] = misses;
                         client.SnrEstimate = 20;
-                        client.UpdateSteeringStatus();
+                        client.UpdateSteeringStatus(bandSteeringSnrThreshold);
                         if (misses >= 2)
                         {
                             // Confirmed disconnected device
@@ -2071,6 +1817,15 @@ if ($connectionProfile) {
             });
 
             await Task.WhenAll(tasks);
+
+            var activeMacSet = new HashSet<string>(
+                clientList.Where(c => c.Status != "Disconnected").Select(c => HotspotModel.NormalizeMac(c.MacAddress)),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var key in _clientConsecutiveMisses.Keys)
+            {
+                if (!activeMacSet.Contains(key))
+                    _clientConsecutiveMisses.TryRemove(key, out _);
+            }
         }
 
         private static bool TryParseQosLimit(string? limitChoice, out ulong bitsPerSec)
@@ -2108,9 +1863,96 @@ if ($connectionProfile) {
             return targetIp == "-" ? "" : targetIp;
         }
 
+        private static (sbyte dot1p, sbyte dscp, uint precedence, string levelName) MapClientPriority(int clamped)
+        {
+            return clamped switch
+            {
+                1 => ((sbyte)7, (sbyte)46, 240u, "Highest (Priority 1)"),
+                2 => ((sbyte)6, (sbyte)34, 220u, "High (Priority 2)"),
+                3 => ((sbyte)5, (sbyte)26, 200u, "Elevated (Priority 3)"),
+                4 => ((sbyte)4, (sbyte)18, 180u, "Normal (Priority 4)"),
+                5 => ((sbyte)3, (sbyte)0, 150u, "Default (Priority 5)"),
+                6 => ((sbyte)2, (sbyte)10, 140u, "Low (Priority 6)"),
+                7 => ((sbyte)1, (sbyte)8, 130u, "Lowest (Priority 7)"),
+                _ => ((sbyte)3, (sbyte)0, 150u, $"Priority {clamped}")
+            };
+        }
+
+        private static (ulong downBits, ulong upBits) GetEffectiveClientRates(ulong explicitBitsPerSec)
+        {
+            if (explicitBitsPerSec > 0)
+                return (explicitBitsPerSec, explicitBitsPerSec);
+
+            if (HotspotPriorityService.EnableAntiBufferbloat)
+            {
+                ulong down = HotspotPriorityService.BufferbloatDownThrottleRateBits > 0
+                    ? (ulong)HotspotPriorityService.BufferbloatDownThrottleRateBits : 0UL;
+                ulong up = HotspotPriorityService.BufferbloatUpThrottleRateBits > 0
+                    ? (ulong)HotspotPriorityService.BufferbloatUpThrottleRateBits : 0UL;
+                return (down, up);
+            }
+            return (0UL, 0UL);
+        }
+
+        private static (bool ok, string result) ApplyCombinedClientNetQos(string cleanMac, string targetIp, ulong explicitBitsPerSec, int clampedPriority)
+        {
+            var (dot1p, dscp, prioPrecedence, _) = MapClientPriority(clampedPriority);
+            var (effDown, effUp) = GetEffectiveClientRates(explicitBitsPerSec);
+            bool hasCap = explicitBitsPerSec > 0;
+            bool hasCustomPrio = clampedPriority != 5;
+
+            string prioTagsArgs = hasCustomPrio
+                ? $"-PriorityValue8021Action {dot1p} -DSCPAction {dscp}"
+                : string.Empty;
+
+            string downRateArg = effDown > 0 ? $"-ThrottleRateActionBitsPerSecond {effDown}" : string.Empty;
+            string upRateArg = effUp > 0 ? $"-ThrottleRateActionBitsPerSecond {effUp}" : string.Empty;
+
+            string script = $@"
+$ErrorActionPreference = 'Stop'
+$qosDown = 'Hotspot_QoS_Down_{cleanMac}'
+$qosUp = 'Hotspot_QoS_Up_{cleanMac}'
+$prioDown = 'Hotspot_Prio_Down_{cleanMac}'
+$prioUp = 'Hotspot_Prio_Up_{cleanMac}'
+try {{
+    Remove-NetQosPolicy -Name $qosDown -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    Remove-NetQosPolicy -Name $qosUp -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    Remove-NetQosPolicy -Name $prioDown -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+    Remove-NetQosPolicy -Name $prioUp -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+
+    Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {{
+        ($_.Name -like 'Hotspot_QoS_*' -or $_.Name -like 'Hotspot_Prio_*') -and
+        $_.Name -ne $qosDown -and $_.Name -ne $qosUp -and $_.Name -ne $prioDown -and $_.Name -ne $prioUp -and
+        ($_.IPDstPrefix -eq '{targetIp}' -or $_.IPSrcPrefix -eq '{targetIp}')
+    }} | Remove-NetQosPolicy -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+
+    if ({(hasCap ? 1 : 0)} -eq 1) {{
+        New-NetQosPolicy -Name $qosDown -IPDstPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $qosUp -IPSrcPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
+        $d = Get-NetQosPolicy -Name $qosDown -ErrorAction Stop
+        $u = Get-NetQosPolicy -Name $qosUp -ErrorAction Stop
+        Write-Output ('OK_QOS:' + $d.ThrottleRateAction + ':' + $u.ThrottleRateAction)
+    }} elseif ({(hasCustomPrio ? 1 : 0)} -eq 1) {{
+        New-NetQosPolicy -Name $prioDown -IPDstPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {downRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $prioUp -IPSrcPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {upRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
+        $d = Get-NetQosPolicy -Name $prioDown -ErrorAction Stop
+        $u = Get-NetQosPolicy -Name $prioUp -ErrorAction Stop
+        Write-Output ('OK_PRIO:' + $d.PriorityValue8021Action + ':' + $d.Precedence + ':' + $u.PriorityValue8021Action + ':' + $u.Precedence)
+    }} else {{
+        Write-Output 'CLEARED'
+    }}
+}} catch {{
+    Write-Output ('FAIL:' + $_.Exception.Message)
+}}
+";
+            string output = RunPowerShell(script, 15000).Trim();
+            return (!output.StartsWith("FAIL:", StringComparison.Ordinal) && !string.IsNullOrEmpty(output), output);
+        }
+
         /// <summary>
         /// Configures bandwidth rate-limiting / QoS policy for a specific connected hotspot device.
         /// Policy creation is verified with Get-NetQosPolicy so failures are reported instead of assumed.
+        /// Preserves the client's configured 802.1p/DSCP priority on combined policies.
         /// </summary>
         public async Task<(bool success, string message)> SetClientQosLimitAsync(string macAddress, string ipAddress, string limitChoice)
         {
@@ -2119,8 +1961,6 @@ if ($connectionProfile) {
             {
                 return (false, "Invalid MAC address format.");
             }
-            if (!IsCanonicalIp(ipAddress)) return (false, "Invalid IP address for this client.");
-            ipAddress = ipAddress.Trim();
 
             var macLock = GetMacLock(cleanMac);
             await macLock.WaitAsync();
@@ -2135,6 +1975,26 @@ if ($connectionProfile) {
                             return (false, $"Unrecognized bandwidth limit '{limitChoice}'.");
                         }
 
+                        string targetIp = ResolveClientIp(cleanMac, ipAddress);
+                        if (string.IsNullOrEmpty(targetIp))
+                        {
+                            lock (_clientDataUsageMap)
+                            {
+                                if (!_clientDataUsageMap.TryGetValue(cleanMac, out var pendingStats))
+                                {
+                                    pendingStats = new ClientUsageStats();
+                                    _clientDataUsageMap[cleanMac] = pendingStats;
+                                }
+                                pendingStats.QosLimit = limitChoice;
+                            }
+                            return (false, $"QoS limit saved, but {macAddress} has no resolved IP address yet - it will be enforced once the device obtains one.");
+                        }
+                        if (!IsCanonicalIp(targetIp))
+                        {
+                            return (false, "Invalid IP address for this client.");
+                        }
+
+                        int currentPriority = 5;
                         lock (_clientDataUsageMap)
                         {
                             if (!_clientDataUsageMap.TryGetValue(cleanMac, out var stats))
@@ -2143,28 +2003,18 @@ if ($connectionProfile) {
                                 _clientDataUsageMap[cleanMac] = stats;
                             }
                             stats.QosLimit = limitChoice;
-                        }
-
-                        string targetIp = ResolveClientIp(cleanMac, ipAddress);
-
-                        if (bitsPerSec > 0 && string.IsNullOrEmpty(targetIp))
-                        {
-                            return (false, $"QoS limit saved, but {macAddress} has no resolved IP address yet - it will be enforced once the device obtains one.");
+                            currentPriority = stats.Priority > 0 ? Math.Clamp(stats.Priority, 1, 7) : 5;
                         }
 
                         // Evict stale cached limit entries for any previous MAC holding this IP
-                        if (!string.IsNullOrEmpty(targetIp) && targetIp != "-")
+                        foreach (var kvp in _appliedQosLimits)
                         {
-                            foreach (var kvp in _appliedQosLimits)
+                            if (kvp.Value.ip == targetIp && !string.Equals(kvp.Key, cleanMac, StringComparison.OrdinalIgnoreCase))
                             {
-                                if (kvp.Value.ip == targetIp && !string.Equals(kvp.Key, cleanMac, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    _appliedQosLimits.TryRemove(kvp.Key, out _);
-                                }
+                                _appliedQosLimits.TryRemove(kvp.Key, out _);
                             }
                         }
 
-                        // Check if identical policy was already verified and applied for this client and IP (avoids redundant PowerShell & disk thrashing)
                         if (_appliedQosLimits.TryGetValue(cleanMac, out var cachedQos) && cachedQos.ip == targetIp && cachedQos.limit.Equals(limitChoice, StringComparison.OrdinalIgnoreCase))
                         {
                             return (true, bitsPerSec > 0
@@ -2172,50 +2022,25 @@ if ($connectionProfile) {
                                 : "✓ QoS cap removed: device has unlimited bandwidth.");
                         }
 
-                        string script = $@"
-$ErrorActionPreference = 'Stop'
-$downName = 'Hotspot_QoS_Down_{cleanMac}'
-$upName = 'Hotspot_QoS_Up_{cleanMac}'
-try {{
-    Remove-NetQosPolicy -Name $downName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name $upName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    if ({bitsPerSec} -gt 0) {{
-        # Evict stale limits left behind by a device that previously held this IP
-        Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {{
-            $_.Name -like 'Hotspot_QoS_*' -and $_.Name -ne $downName -and $_.Name -ne $upName -and
-            ($_.IPDstPrefix -eq '{targetIp}' -or $_.IPSrcPrefix -eq '{targetIp}')
-        }} | Remove-NetQosPolicy -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+                        var (ok, output) = ApplyCombinedClientNetQos(cleanMac, targetIp, bitsPerSec, currentPriority);
 
-        New-NetQosPolicy -Name $downName -IPDstPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {bitsPerSec} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
-        New-NetQosPolicy -Name $upName -IPSrcPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {bitsPerSec} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
-        $down = Get-NetQosPolicy -Name $downName -ErrorAction Stop
-        $up = Get-NetQosPolicy -Name $upName -ErrorAction Stop
-        Write-Output ('OK:' + $down.ThrottleRateAction + ':' + $up.ThrottleRateAction)
-    }} else {{
-        Write-Output 'CLEARED'
-    }}
-}} catch {{
-    Write-Output ('FAIL:' + $_.Exception.Message)
-}}
-";
-                        string output = RunPowerShell(script, 15000).Trim();
-
-                        if (output == "CLEARED")
+                        if (output == "CLEARED" || output.StartsWith("OK_PRIO:", StringComparison.Ordinal))
                         {
                             _appliedQosLimits[cleanMac] = (targetIp, "Unlimited");
                             return (true, "✓ QoS cap removed: device has unlimited bandwidth.");
                         }
 
-                        if (output.StartsWith("OK:", StringComparison.Ordinal))
+                        if (output.StartsWith("OK_QOS:", StringComparison.Ordinal))
                         {
-                            var rates = output.Substring(3).Split(':');
+                            var rates = output.Substring(7).Split(':');
                             if (rates.Length == 2 &&
                                 ulong.TryParse(rates[0], out ulong downRate) &&
                                 ulong.TryParse(rates[1], out ulong upRate) &&
                                 downRate == bitsPerSec && upRate == bitsPerSec)
                             {
                                 _appliedQosLimits[cleanMac] = (targetIp, limitChoice);
-                                return (true, $"⚡ QoS verified: device capped at {limitChoice} for download and upload (NetQoS precedence 245).");
+                                string prioSuffix = currentPriority != 5 ? $" (with Priority {currentPriority} tags preserved)" : "";
+                                return (true, $"⚡ QoS verified: device capped at {limitChoice} for download and upload (NetQoS precedence 245){prioSuffix}.");
                             }
                             return (false, $"QoS policy was created but Windows reported different rates ({output}).");
                         }
@@ -2242,7 +2067,7 @@ try {{
         /// <summary>
         /// Configures 802.1p User Priority, DSCP, and Precedence QoS policy for a specific connected hotspot client.
         /// Priority range: 1 (Highest) to 7 (Least), default = 5.
-        /// Lower numeric value = higher network priority.
+        /// Preserves any configured bandwidth cap and applies anti-bufferbloat throttling if active.
         /// </summary>
         public async Task<(bool success, string message)> SetClientPriorityAsync(string macAddress, string ipAddress, int priority)
         {
@@ -2251,8 +2076,6 @@ try {{
             {
                 return (false, "Invalid MAC address format.");
             }
-            if (!IsCanonicalIp(ipAddress)) return (false, "Invalid IP address for this client.");
-            ipAddress = ipAddress.Trim();
 
             var macLock = GetMacLock(cleanMac);
             await macLock.WaitAsync();
@@ -2263,7 +2086,28 @@ try {{
                     try
                     {
                         int clamped = Math.Clamp(priority, 1, 7);
+                        var (dot1p, dscp, precedence, levelName) = MapClientPriority(clamped);
 
+                        string targetIp = ResolveClientIp(cleanMac, ipAddress);
+                        if (string.IsNullOrEmpty(targetIp))
+                        {
+                            lock (_clientDataUsageMap)
+                            {
+                                if (!_clientDataUsageMap.TryGetValue(cleanMac, out var pendingStats))
+                                {
+                                    pendingStats = new ClientUsageStats();
+                                    _clientDataUsageMap[cleanMac] = pendingStats;
+                                }
+                                pendingStats.Priority = clamped;
+                            }
+                            return (false, $"Priority {levelName} saved, but {macAddress} has no resolved IP address yet - it will be applied once the device obtains one.");
+                        }
+                        if (!IsCanonicalIp(targetIp))
+                        {
+                            return (false, "Invalid IP address for this client.");
+                        }
+
+                        string savedQosLimit = "Unlimited";
                         lock (_clientDataUsageMap)
                         {
                             if (!_clientDataUsageMap.TryGetValue(cleanMac, out var stats))
@@ -2272,144 +2116,44 @@ try {{
                                 _clientDataUsageMap[cleanMac] = stats;
                             }
                             stats.Priority = clamped;
+                            savedQosLimit = stats.QosLimit;
                         }
 
-                        string targetIp = ResolveClientIp(cleanMac, ipAddress);
-
-                        // Map user priority (1=Highest .. 7=Least) to 802.1p and DSCP
-                        // 802.1p: 7=Network Control/Voice, 6=Voice, 5=Video, 4=Controlled, 3=Best Effort, 2=Spare, 1=Background
-                        sbyte dot1p = clamped switch
-                        {
-                            1 => 7, // Highest (Network Control / Real-time Voice)
-                            2 => 6, // High (Voice / Interactive audio)
-                            3 => 5, // Elevated (Video / Streaming)
-                            4 => 4, // Above Normal (Controlled load)
-                            5 => 3, // Default (Best effort)
-                            6 => 2, // Low (Spare)
-                            7 => 1, // Least (Background / Scavenger)
-                            _ => 3
-                        };
-
-                        sbyte dscp = clamped switch
-                        {
-                            1 => 46, // EF (Expedited Forwarding)
-                            2 => 34, // AF41
-                            3 => 26, // AF31
-                            4 => 18, // AF21
-                            5 => 0,  // CS0 (Standard Best Effort)
-                            6 => 10, // AF11
-                            7 => 8,  // CS1 (Scavenger)
-                            _ => 0
-                        };
-
-                        uint precedence = clamped switch
-                        {
-                            1 => 240,
-                            2 => 220,
-                            3 => 200,
-                            4 => 180,
-                            5 => 150,
-                            6 => 140,
-                            7 => 130,
-                            _ => 150
-                        };
-
-                        string levelName = clamped switch
-                        {
-                            1 => "Highest (Priority 1)",
-                            2 => "High (Priority 2)",
-                            3 => "Elevated (Priority 3)",
-                            4 => "Normal (Priority 4)",
-                            5 => "Default (Priority 5)",
-                            6 => "Low (Priority 6)",
-                            7 => "Lowest (Priority 7)",
-                            _ => $"Priority {clamped}"
-                        };
-
-                        if (string.IsNullOrEmpty(targetIp))
-                        {
-                            return (false, $"Priority {levelName} saved, but {macAddress} has no resolved IP address yet - it will be applied once the device obtains one.");
-                        }
+                        TryParseQosLimit(savedQosLimit, out ulong qosBitsPerSec);
 
                         // Evict stale cached priority entries for any previous MAC holding this IP
-                        if (!string.IsNullOrEmpty(targetIp) && targetIp != "-")
+                        foreach (var kvp in _appliedPriorities)
                         {
-                            foreach (var kvp in _appliedPriorities)
+                            if (kvp.Value.ip == targetIp && !string.Equals(kvp.Key, cleanMac, StringComparison.OrdinalIgnoreCase))
                             {
-                                if (kvp.Value.ip == targetIp && !string.Equals(kvp.Key, cleanMac, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    _appliedPriorities.TryRemove(kvp.Key, out _);
-                                }
+                                _appliedPriorities.TryRemove(kvp.Key, out _);
                             }
                         }
 
-                        // Optimization: Default priority 5 relies on Hotspot Transit QoS (Precedence 128)
-                        // without needing redundant per-client NetQoS policies, eliminating connect-time PowerShell spawns on HDDs.
-                        if (clamped == 5)
-                        {
-                            if (_appliedPriorities.TryGetValue(cleanMac, out var cachedDefault) && cachedDefault.ip == targetIp && cachedDefault.priority == 5)
-                            {
-                                return (true, "✓ Default priority verified (transit QoS: Precedence 128).");
-                            }
-
-                            string clearScript = $@"
-$downName = 'Hotspot_Prio_Down_{cleanMac}'
-$upName = 'Hotspot_Prio_Up_{cleanMac}'
-try {{
-    Remove-NetQosPolicy -Name $downName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name $upName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {{
-        $_.Name -like 'Hotspot_Prio_*' -and
-        ($_.IPDstPrefix -eq '{targetIp}' -or $_.IPSrcPrefix -eq '{targetIp}')
-    }} | Remove-NetQosPolicy -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Write-Output 'CLEARED'
-}} catch {{
-    Write-Output 'FAIL'
-}}
-";
-                            string clearOut = RunPowerShell(clearScript, 5000).Trim();
-                            if (clearOut == "CLEARED")
-                            {
-                                _appliedPriorities[cleanMac] = (targetIp, 5);
-                                return (true, "✓ Default priority active (standard transit QoS: Precedence 128).");
-                            }
-                            return (false, "Could not reset client priority to default.");
-                        }
-
-                        // Check if identical custom priority policy was already verified and applied for this client and IP
                         if (_appliedPriorities.TryGetValue(cleanMac, out var cachedPrio) && cachedPrio.ip == targetIp && cachedPrio.priority == clamped)
                         {
-                            return (true, $"⚡ Priority verified (active): {levelName} • 802.1p {dot1p} • DSCP {dscp} • NetQoS precedence {precedence}.");
+                            return (true, clamped == 5
+                                ? "✓ Default priority verified (transit QoS: Precedence 128)."
+                                : $"⚡ Priority verified (active): {levelName} • 802.1p {dot1p} • DSCP {dscp} • NetQoS precedence {precedence}.");
                         }
 
-                        string script = $@"
-$ErrorActionPreference = 'Stop'
-$downName = 'Hotspot_Prio_Down_{cleanMac}'
-$upName = 'Hotspot_Prio_Up_{cleanMac}'
-try {{
-    Remove-NetQosPolicy -Name $downName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name $upName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+                        var (ok, output) = ApplyCombinedClientNetQos(cleanMac, targetIp, qosBitsPerSec, clamped);
 
-    # Evict stale priorities left behind by a device that previously held this IP
-    Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {{
-        $_.Name -like 'Hotspot_Prio_*' -and $_.Name -ne $downName -and $_.Name -ne $upName -and
-        ($_.IPDstPrefix -eq '{targetIp}' -or $_.IPSrcPrefix -eq '{targetIp}')
-    }} | Remove-NetQosPolicy -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-
-    New-NetQosPolicy -Name $downName -IPDstPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} -Precedence {precedence} -Confirm:$false -ErrorAction Stop | Out-Null
-    New-NetQosPolicy -Name $upName -IPSrcPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} -Precedence {precedence} -Confirm:$false -ErrorAction Stop | Out-Null
-    $down = Get-NetQosPolicy -Name $downName -ErrorAction Stop
-    $up = Get-NetQosPolicy -Name $upName -ErrorAction Stop
-    Write-Output ('OK:' + $down.PriorityValue8021Action + ':' + $down.Precedence + ':' + $up.PriorityValue8021Action + ':' + $up.Precedence)
-}} catch {{
-    Write-Output ('FAIL:' + $_.Exception.Message)
-}}
-";
-                        string output = RunPowerShell(script, 15000).Trim();
-
-                        if (output.StartsWith("OK:", StringComparison.Ordinal))
+                        if (clamped == 5 && (output == "CLEARED" || output.StartsWith("OK_QOS:", StringComparison.Ordinal)))
                         {
-                            var values = output.Substring(3).Split(':');
+                            _appliedPriorities[cleanMac] = (targetIp, 5);
+                            return (true, "✓ Default priority active (standard transit QoS: Precedence 128).");
+                        }
+
+                        if (output.StartsWith("OK_QOS:", StringComparison.Ordinal))
+                        {
+                            _appliedPriorities[cleanMac] = (targetIp, clamped);
+                            return (true, $"⚡ Priority verified: {levelName} • 802.1p {dot1p} • DSCP {dscp} (merged onto {savedQosLimit} QoS cap).");
+                        }
+
+                        if (output.StartsWith("OK_PRIO:", StringComparison.Ordinal))
+                        {
+                            var values = output.Substring(8).Split(':');
                             if (values.Length == 4 &&
                                 int.TryParse(values[0], out int downDot1p) &&
                                 uint.TryParse(values[1], out uint downPrecedence) &&
@@ -2586,28 +2330,23 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{normMac}' -Confirm:$false -ErrorAc
 
             try
             {
-                // 1. Layer 2 Physical Blackhole: Poison ARP cache with 00-00-00-00-00-00
-                RunCommand("arp", $"-s {ip} 00-00-00-00-00-00");
-
-                // 2. Windows Defender Firewall (netsh) - The exact proven working rules:
-                RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Block_{cleanMac}\" dir=in action=block remoteip={ip}");
-                RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Block_Out_{cleanMac}\" dir=out action=block remoteip={ip}");
-                RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Block_DNS_{cleanMac}\" dir=in action=block protocol=UDP localport=53 remoteip={ip}");
-                RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Block_DNST_{cleanMac}\" dir=in action=block protocol=TCP localport=53 remoteip={ip}");
-                RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Block_DHCP_{cleanMac}\" dir=in action=block protocol=UDP localport=67 remoteip={ip}");
-
-                // 3. PowerShell Kernel NetQoS (8 bps freeze with Precedence 255)
+                // Execute ARP blackhole, Windows Defender Firewall rules, and Kernel NetQoS freeze in a single PowerShell call
                 string ps = $@"
-try {{
-    Remove-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name 'Hotspot_Prio_Down_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name 'Hotspot_Prio_Up_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    New-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -IPDstPrefixMatchCondition '{ip}/32' -ThrottleRateActionBitsPerSecond 8 -Precedence 255 -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    New-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -IPSrcPrefixMatchCondition '{ip}/32' -ThrottleRateActionBitsPerSecond 8 -Precedence 255 -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-}} catch {{}}
+$ErrorActionPreference = 'SilentlyContinue'
+arp -s {ip} 00-00-00-00-00-00 | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_Block_{cleanMac}' dir=in action=block remoteip={ip} | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_Block_Out_{cleanMac}' dir=out action=block remoteip={ip} | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_Block_DNS_{cleanMac}' dir=in action=block protocol=UDP localport=53 remoteip={ip} | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_Block_DNST_{cleanMac}' dir=in action=block protocol=TCP localport=53 remoteip={ip} | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_Block_DHCP_{cleanMac}' dir=in action=block protocol=UDP localport=67 remoteip={ip} | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Prio_Down_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Prio_Up_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+New-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -IPDstPrefixMatchCondition '{ip}/32' -ThrottleRateActionBitsPerSecond 8 -Precedence 255 -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+New-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -IPSrcPrefixMatchCondition '{ip}/32' -ThrottleRateActionBitsPerSecond 8 -Precedence 255 -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 ";
-                RunPowerShell(ps, 4000);
+                RunPowerShell(ps, 6000);
             }
             catch (Exception ex)
             {
@@ -2649,20 +2388,23 @@ try {{
 
                     if (!string.IsNullOrEmpty(targetIp) && targetIp != "-")
                     {
-                        // 1. Layer 2 Blackhole drop
-                        RunCommand("arp", $"-s {targetIp} 00-00-00-00-00-00");
-
-                        // 2. Add temporary drop firewall rules
-                        RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_TempDrop_{cleanMac}\" dir=in action=block remoteip={targetIp}");
-                        RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_TempDrop_Out_{cleanMac}\" dir=out action=block remoteip={targetIp}");
+                        RunPowerShell($@"
+$ErrorActionPreference = 'SilentlyContinue'
+arp -s {targetIp} 00-00-00-00-00-00 | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_TempDrop_{cleanMac}' dir=in action=block remoteip={targetIp} | Out-Null
+netsh advfirewall firewall add rule name='Hotspot_TempDrop_Out_{cleanMac}' dir=out action=block remoteip={targetIp} | Out-Null
+", 4000);
 
                         // Auto-clear the temporary drop rules after 30 seconds
                         _ = Task.Run(async () =>
                         {
                             await Task.Delay(30000);
-                            RunCommand("arp", $"-d {targetIp}");
-                            RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_TempDrop_{cleanMac}\"");
-                            RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_TempDrop_Out_{cleanMac}\"");
+                            RunPowerShell($@"
+$ErrorActionPreference = 'SilentlyContinue'
+arp -d {targetIp} | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_TempDrop_{cleanMac}' | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_TempDrop_Out_{cleanMac}' | Out-Null
+", 4000);
                         });
                     }
                     else
@@ -2792,27 +2534,25 @@ try {{
                         if (currentArp.TryGetValue(cleanMac, out var arpIp) && !string.IsNullOrEmpty(arpIp))
                             ipsToRemove.Add(arpIp);
 
+                        var sbArpDelete = new StringBuilder();
                         foreach (var ip in ipsToRemove.Where(IsCanonicalIp))
                         {
-                            // 1. Remove static ARP entry
-                            RunCommand("arp", $"-d {ip.Trim()}");
+                            sbArpDelete.AppendLine($"arp -d {ip.Trim()} | Out-Null");
                         }
 
-                        // 2. Delete netsh firewall rules
-                        RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_Block_{cleanMac}\"");
-                        RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_Block_Out_{cleanMac}\"");
-                        RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_Block_DNS_{cleanMac}\"");
-                        RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_Block_DNST_{cleanMac}\"");
-                        RunCommand("netsh", $"advfirewall firewall delete rule name=\"Hotspot_Block_DHCP_{cleanMac}\"");
-
-                        // 3. Delete NetQoS policies
+                        // Execute ARP cleanup, Firewall deletes, and NetQoS deletes in one shell process
                         string psUnblock = $@"
-try {{
-    Remove-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-    Remove-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-}} catch {{}}
+$ErrorActionPreference = 'SilentlyContinue'
+{sbArpDelete}
+netsh advfirewall firewall delete rule name='Hotspot_Block_{cleanMac}' | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_Block_Out_{cleanMac}' | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_Block_DNS_{cleanMac}' | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_Block_DNST_{cleanMac}' | Out-Null
+netsh advfirewall firewall delete rule name='Hotspot_Block_DHCP_{cleanMac}' | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Block_In_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+Remove-NetQosPolicy -Name 'Hotspot_Block_Out_{cleanMac}' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 ";
-                        RunPowerShell(psUnblock, 3000);
+                        RunPowerShell(psUnblock, 5000);
 
                         // 4. ARP entries for this client were removed above; do not flush the
                         //    entire system ARP cache, which disrupts unrelated connections.
@@ -3158,10 +2898,10 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
 
         /// <summary>
         /// Enables or disables station-to-station guest isolation for the Mobile Hotspot.
-        /// Blocks peer-to-peer traffic between client stations (192.168.137.2-192.168.137.254)
-        /// while permitting unrestricted communication with the host gateway/DNS/DHCP (192.168.137.1) and WAN.
+        /// Blocks peer-to-peer traffic between client stations (.2-.254) on the active ICS subnet
+        /// while permitting unrestricted communication with the host gateway/DNS/DHCP (.1) and WAN.
         /// </summary>
-        public static async Task SetGuestIsolationAsync(bool enable)
+        public static async Task SetGuestIsolationAsync(bool enable, string? gatewayIp = null)
         {
             await Task.Run(() =>
             {
@@ -3173,9 +2913,17 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
 
                     if (enable)
                     {
-                        // Add rules blocking station-to-station traffic within ICS client range
-                        RunCommand("netsh", "advfirewall firewall add rule name=\"Hotspot_Guest_Isolation_In\" dir=in action=block localip=192.168.137.2-192.168.137.254 remoteip=192.168.137.2-192.168.137.254");
-                        RunCommand("netsh", "advfirewall firewall add rule name=\"Hotspot_Guest_Isolation_Out\" dir=out action=block localip=192.168.137.2-192.168.137.254 remoteip=192.168.137.2-192.168.137.254");
+                        string prefix = ActiveHotspotSubnetPrefix;
+                        if (!string.IsNullOrWhiteSpace(gatewayIp))
+                        {
+                            var parts = gatewayIp.Trim().Split('.');
+                            if (parts.Length == 4)
+                                prefix = $"{parts[0]}.{parts[1]}.{parts[2]}.";
+                        }
+                        string clientRange = $"{prefix}2-{prefix}254";
+                        // Add rules blocking station-to-station traffic within active ICS client range
+                        RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Guest_Isolation_In\" dir=in action=block localip={clientRange} remoteip={clientRange}");
+                        RunCommand("netsh", $"advfirewall firewall add rule name=\"Hotspot_Guest_Isolation_Out\" dir=out action=block localip={clientRange} remoteip={clientRange}");
 
                         SystemRestoreService.Stage("hotspot_guest_isolation",
                             "netsh advfirewall firewall delete rule name='Hotspot_Guest_Isolation_In'; netsh advfirewall firewall delete rule name='Hotspot_Guest_Isolation_Out'");
@@ -3209,11 +2957,13 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
                 using var process = Process.Start(psi);
                 if (process == null) return string.Empty;
 
+                var errTask = process.StandardError.ReadToEndAsync();
                 string output = process.StandardOutput.ReadToEnd();
                 if (!process.WaitForExit(3000))
                 {
                     try { process.Kill(true); } catch { }
                 }
+                _ = errTask;
                 return output;
             }
             catch
@@ -3384,16 +3134,17 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
             }
 
             /// <summary>
-            /// Sweeps the standard ICS subnet (192.168.137.2 - 192.168.137.50) concurrently
+            /// Sweeps the active ICS subnet (.2 - .50) concurrently
             /// via SendARP to resolve the assigned IP address for a MAC address within ~50ms.
             /// </summary>
-            public static async Task<string?> ProbeSubnetForMacAsync(string targetMac)
+            public static async Task<string?> ProbeSubnetForMacAsync(string targetMac, string? subnetPrefix = null)
             {
                 string cleanTarget = HotspotModel.NormalizeMac(targetMac);
                 if (string.IsNullOrEmpty(cleanTarget)) return null;
 
+                string prefix = string.IsNullOrWhiteSpace(subnetPrefix) ? ActiveHotspotSubnetPrefix : subnetPrefix;
                 string? foundIp = null;
-                var ipList = Enumerable.Range(2, 49).Select(i => $"192.168.137.{i}").ToList();
+                var ipList = Enumerable.Range(2, 49).Select(i => $"{prefix}{i}").ToList();
                 await Task.WhenAll(ipList.Select(ip => Task.Run(() =>
                 {
                     if (foundIp != null) return;
@@ -3407,9 +3158,12 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
                 return foundIp;
             }
 
-            public static Dictionary<string, string> GetHotspotArpEntries()
+            public static Dictionary<string, string> GetHotspotArpEntries(string? subnetPrefix = null)
             {
                 var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string prefix = string.IsNullOrWhiteSpace(subnetPrefix) ? ActiveHotspotSubnetPrefix : subnetPrefix;
+                string gatewayIp = prefix + "1";
+                string broadcastIp = prefix + "255";
                 try
                 {
                     int bytesNeeded = 0;
@@ -3432,8 +3186,8 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
                                 if (row.dwPhysAddrLen >= 6 && (row.dwType == 3 || row.dwType == 4))
                                 {
                                     var ip = new IPAddress(BitConverter.GetBytes(row.dwAddr)).ToString();
-                                    // Filter for Hotspot subnet (192.168.137.x, exclude host .1 and broadcast .255)
-                                    if (ip.StartsWith("192.168.137.") && ip != "192.168.137.1" && ip != "192.168.137.255")
+                                    // Filter for active Hotspot subnet (exclude host .1 and broadcast .255)
+                                    if (ip.StartsWith(prefix, StringComparison.Ordinal) && ip != gatewayIp && ip != broadcastIp)
                                     {
                                         var sbColons = new StringBuilder();
                                         var sbHyphens = new StringBuilder();

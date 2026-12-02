@@ -30,11 +30,12 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(up == 18_000_000, $"up={up}");
             }, failures);
 
-            Check("keepalive backoff", () =>
+            Check("keepalive backoff and jitter", () =>
             {
                 var scheduler = new KeepAliveScheduler();
                 scheduler.Record(false);
-                Expect(scheduler.NextDelayMs(1) >= 1000, "backoff must not be shorter than base interval");
+                int backoffDelay = scheduler.NextDelayMs(1);
+                Expect(backoffDelay >= 1800 && backoffDelay <= 2200, $"backoff with jitter out of range: {backoffDelay}");
                 scheduler.Record(true);
                 int normal = scheduler.NextDelayMs(1);
                 Expect(normal >= 900 && normal <= 1100, $"normal={normal}");
@@ -73,6 +74,14 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(xml.Contains("<connectionMode>auto</connectionMode>"), "profile should use sample connectionMode");
                 string open = SecureConnectService.BuildProfileXml("Guest", "", "Open", "None");
                 Expect(open.Contains("<authentication>open</authentication>"), "open profile wrong");
+                string owe = SecureConnectService.BuildProfileXml("CafeOWE", "", "OWE", "None");
+                Expect(owe.Contains("<authentication>OWE</authentication>") && !owe.Contains("<sharedKey>"), "OWE profile wrong");
+                string wpaTkip = SecureConnectService.BuildProfileXml("LegacyNet", "pass1234", "WPA-Personal", "TKIP", isHidden: true);
+                Expect(wpaTkip.Contains("<authentication>WPAPSK</authentication>") &&
+                       wpaTkip.Contains("<encryption>TKIP</encryption>") &&
+                       wpaTkip.Contains("<nonBroadcast>true</nonBroadcast>"), "WPA-TKIP/hidden profile wrong");
+                string redacted = NativeWlanService.RedactKeyMaterial(xml);
+                Expect(redacted.Contains("<keyMaterial>[REDACTED]</keyMaterial>") && !redacted.Contains("password123"), "XML passphrase not redacted");
             }, failures);
 
             Check("Secure Connect SSID dedupe", () =>
@@ -109,8 +118,8 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(!matrix[1, 1] && !matrix[1, 5] && !matrix[5, 1] && !matrix[5, 5], "finder inner ring must be light");
                 Expect(matrix[2, 2] && matrix[3, 3] && matrix[4, 4], "finder center must be dark");
 
-                // Version 7: verify format copies, dark module and version information.
-                var v7 = QrCodeService.GenerateMatrix(new string('A', 110));
+                // Version 7 (forced Mask 0): verify format copies, dark module and version information.
+                var v7 = QrCodeService.GenerateMatrix(new string('A', 110), forceMask: 0);
                 Expect(v7 != null && v7.GetLength(0) == 45, "version 7 matrix expected");
                 int v7dim = v7!.GetLength(0);
                 Expect(v7[v7dim - 8, 8], "dark module must be dark");
@@ -119,6 +128,11 @@ namespace WifiAnalyzerHotspot.Services
                 Expect(v7[v7dim - 5, 8], "bottom-left format bit 10 must be dark");
                 Expect(v7[v7dim - 1, 8], "bottom-left format bit 14 must be dark");
                 Expect(v7[0, v7dim - 9], "version 7 info bit 2 must be dark");
+
+                // Version 8-10 extended capacity & overflow guard
+                var v10 = QrCodeService.GenerateMatrix(new string('A', 210));
+                Expect(v10 != null && v10.GetLength(0) >= 49 && v10.GetLength(0) <= 57, "V8-V10 matrix expected for 210 bytes");
+                Expect(QrCodeService.GenerateMatrix(new string('A', 500)) == null, "Oversized QR payload must return null");
             }, failures);
 
             Check("Reed-Solomon syndrome is zero", () =>
@@ -378,7 +392,43 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.7.9", $"Version string must be v1.7.9 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.8.0", $"Version string must be v1.8.0 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("5 GHz bonded channel interference & non-DFS SoftAP preference", () =>
+            {
+                var analyzer = new ChannelAnalysisService();
+                var congestedCh36 = new List<WifiNetwork>
+                {
+                    new WifiNetwork { Ssid = "Router80M", Band = "5 GHz", Channel = 36, ChannelWidthMHz = 80, SignalPercent = 95 },
+                    new WifiNetwork { Ssid = "DFSNet", Band = "5 GHz", Channel = 52, ChannelWidthMHz = 80, SignalPercent = 20 }
+                };
+                var ratings = analyzer.Analyze5GChannels(congestedCh36);
+                var ch44 = ratings.Find(r => r.Channel == 44);
+                var ch149 = ratings.Find(r => r.Channel == 149);
+                Expect(ch44 != null && ch149 != null, "5 GHz channels missing");
+                Expect(ch44!.OverlapCount >= 1, "80 MHz channel 36 must overlap bonded channel 44");
+                Expect(ch149!.Score > ch44!.Score, "Clear UNII-3 ch 149 must outscore congested ch 44");
+
+                var rec = analyzer.GetSmartSteeringRecommendation(congestedCh36, 1, 70, 50, true);
+                Expect(rec.RecommendedBand == "5 GHz", $"Expected 5 GHz steering, got {rec.RecommendedBand}");
+            }, failures);
+
+            Check("Settings modal reset isolation preserves persistent client lists", () =>
+            {
+                var s = new Models.AppSettingsModel
+                {
+                    ProxyHost = "10.0.0.5",
+                    EnableZeroLatencyDns = true
+                };
+                s.ClientPriorities["AABBCCDDEEFF"] = 1;
+                var backup = s.CloneModalSettings();
+                s.ResetModalSettingsToDefaults();
+                Expect(s.ProxyHost == "127.0.0.1", "ResetModalSettingsToDefaults must reset ProxyHost to default");
+                Expect(s.ClientPriorities.ContainsKey("AABBCCDDEEFF"), "ResetModalSettingsToDefaults must preserve ClientPriorities");
+                Expect(s.EnableZeroLatencyDns, "ResetModalSettingsToDefaults must preserve Hotspot flags");
+                s.CopyModalSettingsFrom(backup);
+                Expect(s.ProxyHost == "10.0.0.5", "CopyModalSettingsFrom must restore modal backup");
             }, failures);
 
             string logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "WifiAnalyzerHotspot_selfcheck.log");

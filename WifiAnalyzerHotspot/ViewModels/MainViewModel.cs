@@ -83,7 +83,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.7.9";
+        public const string AppVersionString = "v1.8.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -136,7 +136,39 @@ namespace WifiAnalyzerHotspot.ViewModels
         private double _accumJitter = 0.0;
         private double _lastLiveRtt = 0.0;
         private readonly List<double> _rttSamples = new();
+        private readonly Queue<int> _histogramWindow = new();
+        private readonly Ping _liveJitterPing = new();
         private int _lostPingCount = 0;
+
+        private int _spectrumRevision;
+        public int SpectrumRevision
+        {
+            get => _spectrumRevision;
+            set { _spectrumRevision = value; OnPropertyChanged(); }
+        }
+
+        public void ResetLiveJitterMetrics()
+        {
+            _accumJitter = 0.0;
+            _lastLiveRtt = 0.0;
+            _lostPingCount = 0;
+            _rttSamples.Clear();
+            _histogramWindow.Clear();
+            foreach (var bin in RttHistogramBins)
+            {
+                bin.Count = 0;
+                bin.Percentage = 0;
+            }
+            LiveJitter.CurrentRttMs = 0;
+            LiveJitter.JitterMs = 0;
+            LiveJitter.MinRttMs = 0;
+            LiveJitter.MaxRttMs = 0;
+            LiveJitter.AvgRttMs = 0;
+            LiveJitter.TotalSamples = 0;
+            LiveJitter.PacketLossPercent = 0;
+            LiveJitter.StatusDetail = "Sampling reset — collecting fresh latency data...";
+            LiveJitter.UpdateQuality();
+        }
 
         public ObservableCollection<WifiNetwork> Networks { get; } = new();
         public ObservableCollection<WifiNetwork> FilteredNetworks { get; } = new();
@@ -347,6 +379,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                 {
                     _scanTimer.Interval = TimeSpan.FromSeconds(baseSeconds);
                 }
+                else if (CurrentTab == "Info")
+                {
+                    _scanTimer.Interval = TimeSpan.FromSeconds(Math.Min(baseSeconds, 2));
+                }
                 else
                 {
                     _scanTimer.Interval = TimeSpan.FromSeconds(Math.Max(25, baseSeconds * 2));
@@ -479,8 +515,12 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             try
             {
-                string ssid = string.IsNullOrWhiteSpace(HotspotSsidInput) ? (string.IsNullOrWhiteSpace(Hotspot.Ssid) ? "Hotspot" : Hotspot.Ssid) : HotspotSsidInput;
-                string pass = HotspotPasswordInput ?? "";
+                string ssid = Hotspot.IsRunning && !string.IsNullOrWhiteSpace(Hotspot.Ssid)
+                    ? Hotspot.Ssid
+                    : (string.IsNullOrWhiteSpace(HotspotSsidInput) ? (string.IsNullOrWhiteSpace(Hotspot.Ssid) ? "Hotspot" : Hotspot.Ssid) : HotspotSsidInput);
+                string pass = Hotspot.IsRunning && !string.IsNullOrEmpty(Hotspot.Passphrase)
+                    ? Hotspot.Passphrase
+                    : (HotspotPasswordInput ?? "");
                 string payload = QrCodeService.FormatWifiPayload(ssid, pass, "WPA");
                 var bitmap = QrCodeService.GenerateBitmap(payload, 240);
                 if (bitmap == null)
@@ -665,6 +705,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ICommand ToggleHotspotQrCodeCommand { get; }
         public ICommand ToggleMaxWifiPowerCommand { get; }
         public ICommand ToggleLegacyAdapterBoostCommand { get; }
+        public ICommand ResetLiveJitterCommand { get; }
         public ICommand CopyQrCodeImageCommand { get; }
         public ICommand SaveQrCodeImageCommand { get; }
         public ICommand CloseHotspotQrCodeCommand { get; }
@@ -688,10 +729,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             Hotspot.IsHealthCheckEnabled = _settings.IsHealthCheckEnabled;
             Hotspot.KeepHotspotAlive = _settings.KeepHotspotAlive;
             Hotspot.NeverSleep247Hotspot = _settings.NeverSleep247Hotspot;
-            if (Hotspot.NeverSleep247Hotspot)
-            {
-                App.AcquireSystemWakeLock();
-            }
+            SyncHotspotWakeLock();
             Hotspot.TimelineEvents = _timelineService.Events;
             _autoScanEnabled = _settings.AutoScanEnabled;
             _selectedScanCadenceChoice = _settings.ScanCadenceSeconds switch
@@ -703,20 +741,9 @@ namespace WifiAnalyzerHotspot.ViewModels
             };
             SecureConnect.IsAutoRefreshEnabled = _settings.AutoRefreshSecureConnect;
             SecureConnect.IsSmartAutoRoamingEnabled = _settings.EnableSmartAutoRoaming;
-            SecureConnect.RoamingSignalThreshold = _settings.AutoRoamingSignalThreshold;
-            SecureConnect.RoamingSignalThresholdChoice = SecureConnect.RoamingSignalThreshold switch
-            {
-                25 => "25% (Weak Link Only)",
-                50 => "50% (Proactive Roaming)",
-                _ => "35% (Balanced • Recommended)"
-            };
-            SecureConnect.RoamingHysteresisDelta = _settings.AutoRoamingHysteresisDelta;
-            SecureConnect.RoamingHysteresisDeltaChoice = SecureConnect.RoamingHysteresisDelta switch
-            {
-                15 => "+15% (Aggressive Handover)",
-                30 => "+30% (High Resistance to Flapping)",
-                _ => "+20% (Balanced • Recommended)"
-            };
+            SecureConnect.SetRoamingThreshold(_settings.AutoRoamingSignalThreshold);
+            SecureConnect.SetRoamingHysteresisDelta(_settings.AutoRoamingHysteresisDelta);
+            SecureConnect.IsTopmost = _settings.IsTopmostMiniWindow;
 
             SecureConnect.PropertyChanged += (s, e) =>
             {
@@ -774,28 +801,21 @@ namespace WifiAnalyzerHotspot.ViewModels
             Hotspot.IsGuestIsolationEnabled = _settings.IsHotspotGuestIsolationEnabled;
             Hotspot.IsForceMaxWifiPowerEnabled = _settings.ForceMaxWifiPower;
             Hotspot.IsLegacyAdapterBoostEnabled = _settings.EnableLegacyAdapterBoost;
-            if (Hotspot.IsForceMaxWifiPowerEnabled)
+            if (Hotspot.IsForceMaxWifiPowerEnabled || Hotspot.IsLegacyAdapterBoostEnabled || Hotspot.IsGuestIsolationEnabled || _settings.EnableTcpGamingTuning)
             {
                 _ = Task.Run(async () =>
                 {
-                    await Task.Delay(2500);
-                    await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
-                });
-            }
-            if (Hotspot.IsLegacyAdapterBoostEnabled)
-            {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(3000);
-                    await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
-                });
-            }
-            if (Hotspot.IsGuestIsolationEnabled)
-            {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(4000);
-                    await HotspotService.SetGuestIsolationAsync(true);
+                    // Ensure startup crash recovery finishes BEFORE applying enabled user tweaks
+                    try { await App.StartupRestoreTask; } catch { }
+                    await Task.Delay(1500);
+                    if (Hotspot.IsForceMaxWifiPowerEnabled)
+                        await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
+                    if (Hotspot.IsLegacyAdapterBoostEnabled)
+                        await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
+                    if (_settings.EnableTcpGamingTuning)
+                        await TcpGamingOptimizer.ApplyGamingTuningAsync();
+                    if (Hotspot.IsGuestIsolationEnabled)
+                        await HotspotService.SetGuestIsolationAsync(true);
                 });
             }
 
@@ -818,15 +838,6 @@ namespace WifiAnalyzerHotspot.ViewModels
                 TcpGamingOptimizer.LoadOriginalTcpBackup(_settings.OriginalTcpSettingsBackup);
             }
 
-            // Initialize active background engines if enabled (deferred so window renders instantly)
-            if (Hotspot.IsGamingTuningEnabled)
-            {
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(3500);
-                    await TcpGamingOptimizer.ApplyGamingTuningAsync();
-                });
-            }
             if (Hotspot.IsAntiBufferbloatEnabled)
             {
                 HotspotPriorityService.EnableAntiBufferbloat = true;
@@ -910,12 +921,16 @@ namespace WifiAnalyzerHotspot.ViewModels
                 {
                     _settings.NeverSleep247Hotspot = Hotspot.NeverSleep247Hotspot;
                     _settingsService.SaveSettings(_settings);
+                    SyncHotspotWakeLock();
                     if (Hotspot.NeverSleep247Hotspot)
                     {
-                        App.AcquireSystemWakeLock();
                         _explicitlyStoppedByUser = false;
-                        Hotspot.StatusMessage = "🛡️ 24/7 Always-On Active: Windows idle timeout and PC sleep disabled.";
+                        Hotspot.StatusMessage = "🛡️ 24/7 Always-On Active: Windows idle timeout and PC sleep disabled while Hotspot runs.";
                         Hotspot.AddResetLog("🛡️ 24/7 Always-On Mode enabled. Hotspot will broadcast continuously for the next day.");
+                    }
+                    else
+                    {
+                        Hotspot.StatusMessage = "24/7 Always-On sleep lock released.";
                     }
                 }
                 else if (e.PropertyName == nameof(Hotspot.IsGamingTuningEnabled))
@@ -982,10 +997,15 @@ namespace WifiAnalyzerHotspot.ViewModels
                     _settingsService.SaveSettings(_settings);
                     if (Hotspot.IsZeroLatencyDnsEnabled && Hotspot.IsRunning)
                     {
-                        bool started = _dnsCacheService.Start();
+                        string bindIp = HotspotService.DetectOptimalIcsSubnet();
+                        bool started = _dnsCacheService.Start(bindIp);
                         Hotspot.StatusMessage = started
-                            ? "⚡ Zero-Latency DNS Cache active on 192.168.137.1:53 (Local / Corporate DNS)"
+                            ? $"⚡ Zero-Latency DNS Cache active on {bindIp}:53 (Local / Corporate DNS)"
                             : $"Notice: {_dnsCacheService.LastError ?? "Could not bind port 53"}";
+                    }
+                    else if (Hotspot.IsZeroLatencyDnsEnabled)
+                    {
+                        Hotspot.StatusMessage = "Zero-Latency DNS Cache armed (starts automatically when Hotspot runs).";
                     }
                     else
                     {
@@ -1030,13 +1050,35 @@ namespace WifiAnalyzerHotspot.ViewModels
                         Hotspot.BandSteeringPolicyStatus = rec.Advice;
                     }
                 }
+                else if (e.PropertyName == nameof(Hotspot.IsForceMaxWifiPowerEnabled))
+                {
+                    _settings.ForceMaxWifiPower = Hotspot.IsForceMaxWifiPowerEnabled;
+                    _settingsService.SaveSettings(_settings);
+                    bool enable = Hotspot.IsForceMaxWifiPowerEnabled;
+                    _ = Task.Run(async () =>
+                    {
+                        var res = await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(enable);
+                        Dispatch(() => Hotspot.StatusMessage = res.message);
+                    });
+                }
+                else if (e.PropertyName == nameof(Hotspot.IsLegacyAdapterBoostEnabled))
+                {
+                    _settings.EnableLegacyAdapterBoost = Hotspot.IsLegacyAdapterBoostEnabled;
+                    _settingsService.SaveSettings(_settings);
+                    bool enable = Hotspot.IsLegacyAdapterBoostEnabled;
+                    _ = Task.Run(async () =>
+                    {
+                        var res = await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(enable);
+                        Dispatch(() => Hotspot.StatusMessage = res.message);
+                    });
+                }
                 else if (e.PropertyName == nameof(Hotspot.IsGuestIsolationEnabled))
                 {
                     _settings.IsHotspotGuestIsolationEnabled = Hotspot.IsGuestIsolationEnabled;
                     _settingsService.SaveSettings(_settings);
                     _ = Task.Run(async () =>
                     {
-                        await HotspotService.SetGuestIsolationAsync(Hotspot.IsGuestIsolationEnabled);
+                        await HotspotService.SetGuestIsolationAsync(Hotspot.IsGuestIsolationEnabled, HotspotService.ActiveHotspotGatewayIp);
                         Dispatch(() =>
                         {
                             Hotspot.StatusMessage = Hotspot.IsGuestIsolationEnabled
@@ -1064,7 +1106,11 @@ namespace WifiAnalyzerHotspot.ViewModels
                 else if (e.PropertyName == nameof(Stabilizer.IsReconnectActive))
                     _settings.IsReconnectActive = Stabilizer.IsReconnectActive;
                 else if (e.PropertyName == nameof(Stabilizer.TargetSsid))
+                {
                     _settings.TargetSsid = Stabilizer.TargetSsid;
+                    RequestDebouncedSettingsSave();
+                    return;
+                }
                 else if (e.PropertyName == nameof(Stabilizer.FailureThreshold) || e.PropertyName == nameof(Stabilizer.FailureThresholdChoice))
                     _settings.FailureThreshold = Stabilizer.FailureThreshold;
                 else if (e.PropertyName == nameof(Stabilizer.ReconnectStrategy))
@@ -1083,10 +1129,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     }
                     else
                     {
-                        // Save toggle-off state immediately so it persists even if interrupted
                         _settingsService.SaveSettings(_settings);
-
-                        // User opted out; restore any modified properties back to original driver values
                         _ = Task.Run(async () =>
                         {
                             await EthernetSpeedOptimizer.RestoreDefaultsAsync(msg =>
@@ -1103,6 +1146,11 @@ namespace WifiAnalyzerHotspot.ViewModels
                             _settingsService.SaveSettings(_settings);
                         });
                     }
+                    return;
+                }
+                else
+                {
+                    // Do NOT write settings.json on runtime telemetry (IsPulseGlowing, PacketsSent, ActiveLinkSpeedText, CurrentLatencyMs, etc.)
                     return;
                 }
 
@@ -1243,7 +1291,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             {
                 CurrentTab = param?.ToString() ?? "Analyzer";
                 UpdateScanTimerInterval();
-                if (CurrentTab == "Analyzer")
+                if (CurrentTab == "Analyzer" || CurrentTab == "Ratings" || CurrentTab == "Info")
                 {
                     _ = PerformScanAsync();
                 }
@@ -1297,6 +1345,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     });
                 }
                 Hotspot.StatusMessage = $"🚫 Device {client.HostName} ({client.IpAddress}) blocked & disconnected from active connections.";
+                _timelineService.RecordClientBlock(client.MacAddress, client.HostName, client.IpAddress);
 
                 // Persist Blocked Clients to settings
                 _settings.BlockedClients = Hotspot.BlockedClients.ToList();
@@ -1319,6 +1368,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     Hotspot.BlockedClients.Remove(b);
                 }
                 Hotspot.StatusMessage = res.message;
+                _timelineService.RecordClientUnblock(blocked.MacAddress, blocked.HostName, blocked.IpAddress);
 
                 // Persist Blocked Clients to settings
                 _settings.BlockedClients = Hotspot.BlockedClients.ToList();
@@ -1505,14 +1555,18 @@ namespace WifiAnalyzerHotspot.ViewModels
                         string matchingChoice = AvailableHotspotChannels.FirstOrDefault(c => c.Contains(rec.RecommendedBand))
                                                 ?? AvailableHotspotChannels.FirstOrDefault() ?? "Auto (Recommended)";
                         HotspotChannelChoice = matchingChoice;
+                        UpdateHotspotBandConflictState();
 
+                        string mccWarning = HasHotspotBandConflict
+                            ? $" ⚠️ Warning: {HotspotBandConflictWarning}"
+                            : "";
                         if (Hotspot.IsRunning)
                         {
-                            Hotspot.StatusMessage = $"⚡ Auto-steered to {rec.RecommendedBand} ({HotspotChannelChoice}). Config staged (will apply on next start to prevent disconnecting active clients).";
+                            Hotspot.StatusMessage = $"⚡ Auto-steered to {rec.RecommendedBand} ({HotspotChannelChoice}). Config staged (applies on next start).{mccWarning}";
                         }
                         else
                         {
-                            Hotspot.StatusMessage = $"⚡ Auto-steered hotspot config to {rec.RecommendedBand} ({HotspotChannelChoice}) for optimal latency.";
+                            Hotspot.StatusMessage = $"⚡ Auto-steered hotspot config to {rec.RecommendedBand} ({HotspotChannelChoice}).{mccWarning}";
                         }
                     }
                 }
@@ -1524,23 +1578,18 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             ShowActiveClientsViewCommand = new RelayCommand(() => Hotspot.ShowTimeline = false);
             ShowTimelineViewCommand = new RelayCommand(() => Hotspot.ShowTimeline = true);
+            ResetLiveJitterCommand = new RelayCommand(() => ResetLiveJitterMetrics());
 
-            ToggleMaxWifiPowerCommand = new RelayCommand(async () =>
+            ToggleMaxWifiPowerCommand = new RelayCommand(() =>
             {
+                // Hotspot.PropertyChanged persists settings and engages/disengages LegacyAdapterBoosterService
                 Hotspot.IsForceMaxWifiPowerEnabled = !Hotspot.IsForceMaxWifiPowerEnabled;
-                _settings.ForceMaxWifiPower = Hotspot.IsForceMaxWifiPowerEnabled;
-                _settingsService.SaveSettings(_settings);
-                var res = await LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(Hotspot.IsForceMaxWifiPowerEnabled);
-                Hotspot.StatusMessage = res.message;
             });
 
-            ToggleLegacyAdapterBoostCommand = new RelayCommand(async () =>
+            ToggleLegacyAdapterBoostCommand = new RelayCommand(() =>
             {
+                // Hotspot.PropertyChanged persists settings and engages/disengages LegacyAdapterBoosterService
                 Hotspot.IsLegacyAdapterBoostEnabled = !Hotspot.IsLegacyAdapterBoostEnabled;
-                _settings.EnableLegacyAdapterBoost = Hotspot.IsLegacyAdapterBoostEnabled;
-                _settingsService.SaveSettings(_settings);
-                var res = await LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(Hotspot.IsLegacyAdapterBoostEnabled);
-                Hotspot.StatusMessage = res.message;
             });
 
             ToggleKeepAliveCommand = new RelayCommand(() =>
@@ -1622,22 +1671,56 @@ namespace WifiAnalyzerHotspot.ViewModels
                 }
             });
 
-            ToggleSettingsCommand = new RelayCommand(() => IsSettingsOpen = !IsSettingsOpen);
-            CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
+            AppSettingsModel? settingsModalBackup = null;
+
+            ToggleSettingsCommand = new RelayCommand(() =>
+            {
+                if (!IsSettingsOpen)
+                {
+                    settingsModalBackup = Settings.CloneModalSettings();
+                    IsSettingsOpen = true;
+                }
+                else
+                {
+                    if (settingsModalBackup != null)
+                    {
+                        Settings.CopyModalSettingsFrom(settingsModalBackup);
+                        settingsModalBackup = null;
+                    }
+                    IsSettingsOpen = false;
+                }
+            });
+            CloseSettingsCommand = new RelayCommand(() =>
+            {
+                if (settingsModalBackup != null)
+                {
+                    Settings.CopyModalSettingsFrom(settingsModalBackup);
+                    settingsModalBackup = null;
+                }
+                IsSettingsOpen = false;
+            });
 
             SaveSettingsCommand = new RelayCommand(() =>
             {
-                _settingsService.SaveSettings(Settings);
+                Settings.StartupStatusMessage = "Applying network and startup settings...";
+                _settingsService.SaveSettings(Settings, (ok, msg) =>
+                {
+                    Dispatch(() => Settings.StartupStatusMessage = msg);
+                });
                 ConnectionStabilizerService.CaptivePortalProbeUrl = Settings.CaptivePortalUrl;
+                ConnectionStabilizerService.UseHttpHeadCaptivePortal = Settings.UseHttpHeadCaptivePortal;
+                ConnectionStabilizerService.AutoDetectCaptivePortalRedirect = Settings.AutoDetectCaptivePortalRedirect;
+                ConnectionStabilizerService.ProbeTimeoutMs = Settings.ProbeTimeoutMs;
+                ConnectionStabilizerService.NotifyNetworkSettingsChanged();
+                settingsModalBackup = Settings.CloneModalSettings();
                 Settings.DnsStatusMessage = "✓ Settings successfully saved and network conditions applied!";
             });
 
             ResetSettingsCommand = new RelayCommand(() =>
             {
-                Settings = new AppSettingsModel();
-                _settingsService.SaveSettings(Settings);
-                ConnectionStabilizerService.CaptivePortalProbeUrl = Settings.CaptivePortalUrl;
-                Settings.DnsStatusMessage = "✓ Settings reset to default values.";
+                Settings.ResetModalSettingsToDefaults();
+                Settings.StartupStatusMessage = "Startup reset to defaults (click Save & Apply to persist).";
+                Settings.DnsStatusMessage = "✓ Modal settings reset to defaults (Hotspot & client policies preserved). Click Save & Apply to persist.";
             });
 
             TestDohCommand = new RelayCommand(async () =>
@@ -1653,7 +1736,11 @@ namespace WifiAnalyzerHotspot.ViewModels
             {
                 string adapter = ConnectedInterface?.InterfaceName ?? string.Empty;
                 Settings.DnsStatusMessage = "Configuring adapter DNS...";
-                var res = await _settingsService.ApplyDnsToAdapterAsync(adapter, Settings.SelectedDnsProvider);
+                var res = await _settingsService.ApplyDnsToAdapterAsync(
+                    adapter,
+                    Settings.SelectedDnsProvider,
+                    Settings.IsSecureDnsEnabled,
+                    Settings.CustomDohUrl);
                 Settings.DnsStatusMessage = res.message;
             });
 
@@ -1711,11 +1798,24 @@ namespace WifiAnalyzerHotspot.ViewModels
             SetClientQosLimitCommand = new RelayCommand<HotspotClientInfo>(async client =>
             {
                 if (client == null) return;
+                string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
+                string previousQos = (_settings?.ClientQosLimits != null && _settings.ClientQosLimits.TryGetValue(cleanMac, out var savedQos) && !string.IsNullOrEmpty(savedQos))
+                    ? savedQos : "Unlimited";
+
                 var res = await _hotspotService.SetClientQosLimitAsync(client.MacAddress, client.IpAddress, client.QosLimit);
                 Hotspot.StatusMessage = res.message;
-                if (!res.success) return;
+                if (!res.success)
+                {
+                    if (!res.message.Contains("no resolved IP", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var handler = client.OnQosChanged;
+                        client.OnQosChanged = null;
+                        client.QosLimit = previousQos;
+                        client.OnQosChanged = handler;
+                    }
+                    return;
+                }
 
-                string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
                 if (_settings != null && !string.IsNullOrEmpty(cleanMac))
                 {
                     _settings.ClientQosLimits ??= new(StringComparer.OrdinalIgnoreCase);
@@ -1727,11 +1827,24 @@ namespace WifiAnalyzerHotspot.ViewModels
             SetClientPriorityCommand = new RelayCommand<HotspotClientInfo>(async client =>
             {
                 if (client == null) return;
+                string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
+                int previousPrio = (_settings?.ClientPriorities != null && _settings.ClientPriorities.TryGetValue(cleanMac, out int savedPrio) && savedPrio >= 1 && savedPrio <= 7)
+                    ? savedPrio : 5;
+
                 var res = await _hotspotService.SetClientPriorityAsync(client.MacAddress, client.IpAddress, client.Priority);
                 Hotspot.StatusMessage = res.message;
-                if (!res.success) return;
+                if (!res.success)
+                {
+                    if (!res.message.Contains("no resolved IP", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var handler = client.OnPriorityChanged;
+                        client.OnPriorityChanged = null;
+                        client.Priority = previousPrio;
+                        client.OnPriorityChanged = handler;
+                    }
+                    return;
+                }
 
-                string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
                 if (_settings != null && !string.IsNullOrEmpty(cleanMac))
                 {
                     _settings.ClientPriorities ??= new(StringComparer.OrdinalIgnoreCase);
@@ -1898,11 +2011,13 @@ namespace WifiAnalyzerHotspot.ViewModels
                     CurrentTraffic = _networkMonitorService.GetCurrentTraffic();
                     CheckFastWifiState(force: false);
 
-                    // Sample RSSI for Signal Strength vs Time Timeline
+                    // Sample RSSI for Signal Strength vs Time Timeline (prefer true driver RSSI when available)
                     if (ConnectedInterface != null && ConnectedInterface.Signal > 0 && !string.IsNullOrWhiteSpace(ConnectedInterface.Ssid) && !ConnectedInterface.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase))
                     {
-                        int calcDbm = (ConnectedInterface.Signal / 2) - 100;
-                        RssiHistory.Add(new RssiHistoryPoint(calcDbm, ConnectedInterface.Signal, ConnectedInterface.Ssid));
+                        int realDbm = ConnectedInterface.Rssi > -100 && ConnectedInterface.Rssi < 0
+                            ? ConnectedInterface.Rssi
+                            : (ConnectedInterface.Signal / 2) - 100;
+                        RssiHistory.Add(new RssiHistoryPoint(realDbm, ConnectedInterface.Signal, ConnectedInterface.Ssid));
                         while (RssiHistory.Count > 120 || (RssiHistory.Count > 0 && (DateTime.Now - RssiHistory[0].Timestamp).TotalSeconds > 120))
                         {
                             RssiHistory.RemoveAt(0);
@@ -2099,22 +2214,31 @@ namespace WifiAnalyzerHotspot.ViewModels
                         if (string.IsNullOrWhiteSpace(targetHost) || targetHost == "-" || targetHost == "0.0.0.0")
                         {
                             targetHost = "1.1.1.1";
-                            LiveJitter.TargetGateway = "1.1.1.1 (Cloudflare Anycast)";
+                            LiveJitter.TargetGateway = "1.1.1.1";
                         }
                         else
                         {
-                            LiveJitter.TargetGateway = $"Gateway ({targetHost})";
+                            LiveJitter.TargetGateway = targetHost;
                         }
 
-                        double sampleRtt = -1;
-                        using (var ping = new Ping())
+                        // Offload ICMP probe with 1000ms timeout so >150ms bufferbloat spikes classify cleanly in >60ms bin
+                        double sampleRtt = await Task.Run(async () =>
                         {
-                            var reply = await ping.SendPingAsync(targetHost, 150);
-                            if (reply.Status == IPStatus.Success)
+                            try
                             {
-                                sampleRtt = reply.RoundtripTime <= 0 ? 1.0 : (double)reply.RoundtripTime;
+                                var sw = Stopwatch.StartNew();
+                                var reply = await _liveJitterPing.SendPingAsync(targetHost, 1000);
+                                sw.Stop();
+                                if (reply.Status == IPStatus.Success)
+                                {
+                                    return reply.RoundtripTime > 0
+                                        ? (double)reply.RoundtripTime
+                                        : Math.Max(0.1, Math.Round(sw.Elapsed.TotalMilliseconds, 2));
+                                }
                             }
-                        }
+                            catch { }
+                            return -1.0;
+                        });
 
                         if (sampleRtt > 0)
                         {
@@ -2127,7 +2251,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                             }
                             else
                             {
-                                _accumJitter = 1.0;
+                                _accumJitter = 0.0;
                             }
                             _lastLiveRtt = sampleRtt;
                             LiveJitter.JitterMs = _accumJitter;
@@ -2140,7 +2264,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                             LiveJitter.AvgRttMs = _rttSamples.Average();
                             LiveJitter.TotalSamples++;
 
-                            // Map sample into bucketed RTT histogram (5 tiers)
+                            // Map sample into rolling 300-packet RTT histogram (5 tiers)
                             int binIndex = sampleRtt switch
                             {
                                 < 5.0 => 0,
@@ -2153,6 +2277,13 @@ namespace WifiAnalyzerHotspot.ViewModels
                             if (binIndex >= 0 && binIndex < RttHistogramBins.Count)
                             {
                                 RttHistogramBins[binIndex].Count++;
+                                _histogramWindow.Enqueue(binIndex);
+                                while (_histogramWindow.Count > 300)
+                                {
+                                    int expired = _histogramWindow.Dequeue();
+                                    if (expired >= 0 && expired < RttHistogramBins.Count && RttHistogramBins[expired].Count > 0)
+                                        RttHistogramBins[expired].Count--;
+                                }
                             }
 
                             int totalBinCounts = RttHistogramBins.Sum(b => b.Count);
@@ -2168,13 +2299,13 @@ namespace WifiAnalyzerHotspot.ViewModels
                                 ? Math.Round((_lostPingCount * 100.0) / (LiveJitter.TotalSamples + _lostPingCount), 1)
                                 : 0;
 
-                            LiveJitter.StatusDetail = $"RFC 3550 Delay Variation: {_accumJitter:F2} ms • Min/Avg/Max: {LiveJitter.MinRttMs:F0}/{LiveJitter.AvgRttMs:F0}/{LiveJitter.MaxRttMs:F0} ms";
+                            LiveJitter.StatusDetail = $"RFC 3550 Delay Variation: {_accumJitter:F2} ms • Target: {LiveJitter.TargetGateway} • Min/Avg/Max: {LiveJitter.MinRttMs:F1}/{LiveJitter.AvgRttMs:F1}/{LiveJitter.MaxRttMs:F1} ms";
                             LiveJitter.UpdateQuality();
                         }
                         else
                         {
                             _lostPingCount++;
-                            LiveJitter.PacketLossPercent = LiveJitter.TotalSamples > 0
+                            LiveJitter.PacketLossPercent = (LiveJitter.TotalSamples + _lostPingCount) > 0
                                 ? Math.Round((_lostPingCount * 100.0) / (LiveJitter.TotalSamples + _lostPingCount), 1)
                                 : 0;
                             LiveJitter.UpdateQuality();
@@ -2210,7 +2341,15 @@ namespace WifiAnalyzerHotspot.ViewModels
                         {
                             Hotspot.StatusMessage = "⚡ 24/7 Always-On Guard: Reactivating Hotspot (Prevented Windows Idle Shutdown)...";
                             Hotspot.AddResetLog($"⚡ 24/7 Always-On: Reactivated Hotspot at {DateTime.Now:HH:mm:ss} (0 connected clients). Hotspot remains active for the next day.");
-                            await _hotspotService.StartHotspotAsync();
+                            var autoRes = await _hotspotService.StartHotspotAsync();
+                            if (autoRes.success)
+                            {
+                                Hotspot.StartedAt = DateTime.Now;
+                                if (Hotspot.IsForceMaxWifiPowerEnabled)
+                                    _ = LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
+                                if (Hotspot.IsLegacyAdapterBoostEnabled)
+                                    _ = LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
+                            }
                             await RefreshHotspotAsync(false);
                         }
                         else if (Hotspot.IsRunning && !Hotspot.IsBusy)
@@ -2296,6 +2435,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 // Upstream connection changed mid-session: clear active in-memory speed test so stale metrics are not used
                 SpeedMetrics.DownloadMbps = 0;
                 SpeedMetrics.UploadMbps = 0;
+                ResetLiveJitterMetrics();
 
                 // Re-evaluate bufferbloat throttles with the new network scope
                 var (downVal, upVal, netChanged) = GetScopedMeasuredSpeeds();
@@ -2464,7 +2604,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             try
             {
                 var connInfo = await Task.Run(() => _scannerService.GetConnectedInterfaceInfo());
-                var scanResults = await _scannerService.ScanNetworksAsync();
+                var scanResults = await _scannerService.ScanNetworksAsync(connInfo, _settings?.ScanCadenceSeconds ?? 4);
                 var ratings24 = await Task.Run(() => _analysisService.Analyze24GChannels(scanResults));
                 var ratings5 = await Task.Run(() => _analysisService.Analyze5GChannels(scanResults));
                 var ratings6 = await Task.Run(() => _analysisService.Analyze6GChannels(scanResults));
@@ -2531,14 +2671,9 @@ namespace WifiAnalyzerHotspot.ViewModels
                     SyncSecureConnectAvailableNetworks(scanResults);
                 }
 
-                Ratings24G.Clear();
-                foreach (var r in ratings24) Ratings24G.Add(r);
-
-                Ratings5G.Clear();
-                foreach (var r in ratings5) Ratings5G.Add(r);
-
-                Ratings6G.Clear();
-                foreach (var r in ratings6) Ratings6G.Add(r);
+                ReconcileRatings(Ratings24G, ratings24);
+                ReconcileRatings(Ratings5G, ratings5);
+                ReconcileRatings(Ratings6G, ratings6);
 
                 var best24 = ratings24.FirstOrDefault(r => r.IsRecommended);
                 var best5 = ratings5.FirstOrDefault(r => r.IsRecommended);
@@ -2546,10 +2681,10 @@ namespace WifiAnalyzerHotspot.ViewModels
 
                 if (best24 != null && best5 != null)
                 {
-                    string advice = $"Optimal for 2.4 GHz Hotspot: Channel {best24.Channel} ({best24.StatusText}). Cleanest 5 GHz: Channel {best5.Channel}.";
+                    string advice = $"Optimal 2.4 GHz Hotspot: CH {best24.Channel} ({best24.Score}/100). Cleanest 5 GHz: CH {best5.Channel} ({best5.Score}/100).";
                     if (best6 != null && scanResults.Any(n => (n.Band != null && n.Band.Contains("6")) || n.FrequencyMHz >= 5925))
                     {
-                        advice += $" Optimal 6 GHz: Channel {best6.Channel} ({best6.StatusText}).";
+                        advice += $" Cleanest 6 GHz PSC: CH {best6.Channel} ({best6.Score}/100).";
                     }
                     BestChannelAdvice = advice;
                 }
@@ -2585,6 +2720,32 @@ namespace WifiAnalyzerHotspot.ViewModels
             finally
             {
                 IsScanning = false;
+            }
+        }
+
+        private static void ReconcileRatings(ObservableCollection<ChannelRating> target, List<ChannelRating> fresh)
+        {
+            if (target.Count == fresh.Count)
+            {
+                for (int i = 0; i < fresh.Count; i++)
+                {
+                    var dst = target[i];
+                    var src = fresh[i];
+                    dst.Channel = src.Channel;
+                    dst.Band = src.Band;
+                    dst.Score = src.Score;
+                    dst.Stars = src.Stars;
+                    dst.CoChannelCount = src.CoChannelCount;
+                    dst.OverlapCount = src.OverlapCount;
+                    dst.StatusText = src.StatusText;
+                    dst.IsRecommended = src.IsRecommended;
+                    dst.BadgeBrush = src.BadgeBrush;
+                }
+            }
+            else
+            {
+                target.Clear();
+                foreach (var r in fresh) target.Add(r);
             }
         }
 
@@ -2706,6 +2867,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 if (!seen.Contains(KeyOf(Networks[i])))
                     Networks.RemoveAt(i);
             }
+            SpectrumRevision++;
         }
 
         private void ApplyFilter()
@@ -2714,7 +2876,8 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             if (SelectedBand == "2.4 GHz")
             {
-                query = query.Where(n => n.Band.Contains("2.4") || (n.Channel >= 1 && n.Channel <= 14));
+                query = query.Where(n => (n.Band.Contains("2.4") || (n.Channel >= 1 && n.Channel <= 14)) &&
+                                         !(n.Band.Contains("6") || n.FrequencyMHz >= 5925));
             }
             else if (SelectedBand == "5 GHz")
             {
@@ -2751,12 +2914,14 @@ namespace WifiAnalyzerHotspot.ViewModels
                 else if (currentIndex != i)
                     FilteredNetworks.Move(currentIndex, i);
             }
+            SpectrumRevision++;
         }
 
         private async Task StartSpeedTestAsync()
         {
             if (SpeedMetrics.IsTesting) return;
 
+            _speedTestCts?.Dispose();
             _speedTestCts = new CancellationTokenSource();
             SpeedMetrics.GaugeValue = 0;
             SpeedMetrics.PingMs = 0;
@@ -2771,7 +2936,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             {
                 await _speedTestService.RunFullTestAsync(
                     SpeedMetrics,
-                    val => Application.Current?.Dispatcher.Invoke(() => SpeedMetrics.GaugeValue = val),
+                    val => SpeedMetrics.GaugeValue = val,
                     _speedTestCts.Token);
 
                 // Persist measured speeds for future app sessions with upstream network scope
@@ -2810,6 +2975,14 @@ namespace WifiAnalyzerHotspot.ViewModels
             CommandManager.InvalidateRequerySuggested();
         }
 
+        private void SyncHotspotWakeLock()
+        {
+            if (Hotspot.IsRunning && Hotspot.NeverSleep247Hotspot)
+                App.AcquireSystemWakeLock();
+            else
+                App.ReleaseSystemWakeLock();
+        }
+
         private bool _isRefreshingHotspot = false;
 
         public async Task RefreshHotspotAsync(bool isManualUserAction = false)
@@ -2821,7 +2994,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             if (isManualUserAction) Hotspot.IsBusy = true;
             try
             {
-                var current = await _hotspotService.GetStatusAsync(ConnectedInterface.Channel, ConnectedInterface.Band, ConnectedInterface.InterfaceName, HotspotChannelChoice);
+                var current = await _hotspotService.GetStatusAsync(ConnectedInterface.Channel, ConnectedInterface.Band, ConnectedInterface.InterfaceName, HotspotChannelChoice, Hotspot.BandSteeringSnrThreshold);
 
                 Hotspot.State = current.State;
                 Hotspot.Ssid = current.Ssid;
@@ -2832,19 +3005,21 @@ namespace WifiAnalyzerHotspot.ViewModels
                 Hotspot.ChannelDescription = current.ChannelDescription;
                 Hotspot.StatusMessage = current.StatusMessage;
 
-                if (current.State == HotspotState.On && !_explicitlyStoppedByUser)
+                if (current.State == HotspotState.On)
                 {
-                    _wasExplicitlyStarted = true;
-                    if (Hotspot.NeverSleep247Hotspot)
-                    {
-                        App.AcquireSystemWakeLock();
-                    }
+                    Hotspot.StartedAt ??= DateTime.Now;
+                    if (!_explicitlyStoppedByUser) _wasExplicitlyStarted = true;
                 }
+                else if (current.State == HotspotState.Off || current.State == HotspotState.Unknown)
+                {
+                    Hotspot.StartedAt = null;
+                }
+                SyncHotspotWakeLock();
 
-                // Sync DNS Cache service lifecycle with live Hotspot state
+                // Sync DNS Cache service lifecycle with live Hotspot state and dynamic ICS gateway IP
                 if (Hotspot.State == HotspotState.On && Hotspot.IsZeroLatencyDnsEnabled && !_dnsCacheService.IsRunning)
                 {
-                    _dnsCacheService.Start();
+                    _dnsCacheService.Start(HotspotService.DetectOptimalIcsSubnet());
                 }
                 else if (Hotspot.State != HotspotState.On && _dnsCacheService.IsRunning)
                 {
@@ -2905,6 +3080,8 @@ namespace WifiAnalyzerHotspot.ViewModels
                         existing.TotalDataFormatted = fresh.TotalDataFormatted;
                         existing.DataBreakdown = fresh.DataBreakdown;
                         existing.TrafficRate = fresh.TrafficRate;
+                        existing.SnrEstimate = fresh.SnrEstimate;
+                        existing.UpdateSteeringStatus(Hotspot.BandSteeringSnrThreshold);
                         bool wasPaused = existing.IsPaused;
                         if (wasPaused && !fresh.IsPaused)
                         {
@@ -3093,10 +3270,14 @@ namespace WifiAnalyzerHotspot.ViewModels
                     Hotspot.ClientCount = 0;
 
                     // Only reconfigure access point credentials if they differ from the current active hotspot configuration
+                    string currentBandEnum = HotspotService.ResolveTetheringBandEnum(Hotspot.Band);
+                    string desiredBandEnum = HotspotService.ResolveTetheringBandEnum(HotspotChannelChoice);
+                    bool passphraseChanged = !string.IsNullOrEmpty(Hotspot.Passphrase) &&
+                                             !string.Equals(Hotspot.Passphrase, HotspotPasswordInput, StringComparison.Ordinal);
                     bool needsReconfigure = string.IsNullOrWhiteSpace(Hotspot.Ssid) ||
                                             !string.Equals(Hotspot.Ssid, HotspotSsidInput, StringComparison.Ordinal) ||
-                                            !string.Equals(Hotspot.Passphrase, HotspotPasswordInput, StringComparison.Ordinal) ||
-                                            !string.Equals(Hotspot.Band, HotspotChannelChoice, StringComparison.OrdinalIgnoreCase);
+                                            passphraseChanged ||
+                                            !string.Equals(currentBandEnum, desiredBandEnum, StringComparison.Ordinal);
 
                     if (needsReconfigure)
                     {
@@ -3113,10 +3294,6 @@ namespace WifiAnalyzerHotspot.ViewModels
                         _wasExplicitlyStarted = true;
                         _explicitlyStoppedByUser = false;
                         Hotspot.StartedAt = DateTime.Now;
-                        if (Hotspot.NeverSleep247Hotspot)
-                        {
-                            App.AcquireSystemWakeLock();
-                        }
                         if (Hotspot.IsForceMaxWifiPowerEnabled)
                         {
                             _ = LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
@@ -3189,10 +3366,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                 {
                     _explicitlyStoppedByUser = false;
                     Hotspot.StartedAt = DateTime.Now;
-                    if (Hotspot.NeverSleep247Hotspot)
-                    {
-                        App.AcquireSystemWakeLock();
-                    }
+                    if (Hotspot.IsForceMaxWifiPowerEnabled)
+                        _ = LegacyAdapterBoosterService.ApplyMaxWifiPowerAsync(true);
+                    if (Hotspot.IsLegacyAdapterBoostEnabled)
+                        _ = LegacyAdapterBoosterService.ApplyLegacyAdapterBoostAsync(true);
                     Hotspot.AddResetLog($"✅ Auto-Reset restored broadcast on {Hotspot.ActiveChannel} ({Hotspot.ActiveBand})");
                 }
                 else
@@ -3435,7 +3612,15 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             try
             {
-                if (source == null || source.Count == 0) return;
+                if (source == null || source.Count == 0)
+                {
+                    Dispatch(() =>
+                    {
+                        _rawSecureConnectNetworks = new List<WifiNetwork>();
+                        FilterSecureConnectNetworks();
+                    });
+                    return;
+                }
 
                 var deduped = DedupeNetworksByName(source);
                 var savedNames = new HashSet<string>(SecureConnect.SavedProfiles.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
@@ -3449,7 +3634,9 @@ namespace WifiAnalyzerHotspot.ViewModels
                     {
                         net.Channel = scanned.Channel;
                         net.FrequencyMHz = scanned.FrequencyMHz;
-                        net.Band = net.Channel > 14 ? "5 GHz" : "2.4 GHz";
+                        net.Band = !string.IsNullOrWhiteSpace(scanned.Band)
+                            ? scanned.Band
+                            : (net.FrequencyMHz >= 5925 ? "6 GHz" : (net.Channel > 14 ? "5 GHz" : "2.4 GHz"));
                     }
 
                     // Native scan results have empty BSSIDs, so mark the connected one by SSID.
@@ -3481,6 +3668,9 @@ namespace WifiAnalyzerHotspot.ViewModels
                     WifiScannerService.TriggerHardwareScan();
                 }
 
+                // Refresh saved profiles first so IsSaved badges match on the scanned network list
+                await RefreshSecureConnectProfilesAsync();
+
                 // The analyzer already scans every 4s; reuse it so the panel populates instantly.
                 List<WifiNetwork> source = !forceNative && Networks.Count > 0
                     ? Networks.ToList()
@@ -3489,7 +3679,6 @@ namespace WifiAnalyzerHotspot.ViewModels
                     source = await Task.Run(() => _scannerService.ScanNetworksAsync());
 
                 SyncSecureConnectAvailableNetworks(source);
-                await RefreshSecureConnectProfilesAsync();
             }
             catch (Exception ex)
             {
@@ -3505,7 +3694,9 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             return networks
                 .Where(n => !string.IsNullOrWhiteSpace(n.Ssid))
-                .GroupBy(n => n.Ssid.Trim(), StringComparer.OrdinalIgnoreCase)
+                .GroupBy(n => (n.Ssid == "[Hidden Network]" && !string.IsNullOrWhiteSpace(n.Bssid))
+                    ? "hidden:" + n.Bssid
+                    : n.Ssid.Trim(), StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.OrderByDescending(n => n.SignalPercent).First())
                 .ToList();
         }
@@ -3598,8 +3789,9 @@ namespace WifiAnalyzerHotspot.ViewModels
             else if (!net.IsSecured)
             {
                 SecureConnect.IsConnecting = true;
-                SecureConnect.StatusMessage = $"Connecting to open network '{net.Ssid}'...";
-                var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", "Open", "None", ConnectedInterface?.InterfaceName);
+                string openAuth = net.IsOwe ? "OWE" : "Open";
+                SecureConnect.StatusMessage = $"Connecting to {(net.IsOwe ? "Enhanced Open (OWE)" : "open")} network '{net.Ssid}'...";
+                var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", openAuth, "None", ConnectedInterface?.InterfaceName);
                 SecureConnect.IsConnecting = false;
                 SecureConnect.StatusMessage = res.message;
                 await Task.Delay(1000);
@@ -3610,15 +3802,17 @@ namespace WifiAnalyzerHotspot.ViewModels
             {
                 SecureConnect.PasswordPromptSsid = net.Ssid;
                 SecureConnect.PasswordPromptSecurity = net.SecurityBadge;
+                SecureConnect.PasswordPromptAuth = string.IsNullOrWhiteSpace(net.Authentication) ? "WPA2-Personal" : net.Authentication;
+                SecureConnect.PasswordPromptEncryption = string.IsNullOrWhiteSpace(net.Encryption) ? "AES" : net.Encryption;
                 SecureConnect.PasswordPromptInput = "";
                 SecureConnect.IsPasswordPromptOpen = true;
                 SecureConnect.StatusMessage = $"Enter password for '{net.Ssid}'...";
             }
         }
 
-        private async Task ConnectToSavedProfileAsync(string profileName)
+        private async Task<bool> ConnectToSavedProfileAsync(string profileName)
         {
-            if (string.IsNullOrWhiteSpace(profileName)) return;
+            if (string.IsNullOrWhiteSpace(profileName)) return false;
 
             SecureConnect.IsConnecting = true;
             SecureConnect.StatusMessage = $"⚡ Fast connecting to saved profile '{profileName}'...";
@@ -3630,13 +3824,15 @@ namespace WifiAnalyzerHotspot.ViewModels
             await Task.Delay(1500);
             await PerformScanAsync();
             await RefreshSecureConnectProfilesAsync();
+            return res.success;
         }
 
         private async Task SubmitPasswordConnectAsync()
         {
             string ssid = SecureConnect.PasswordPromptSsid;
             string pass = SecureConnect.PasswordPromptInput;
-            string sec = SecureConnect.PasswordPromptSecurity;
+            string auth = string.IsNullOrWhiteSpace(SecureConnect.PasswordPromptAuth) ? "WPA2-Personal" : SecureConnect.PasswordPromptAuth;
+            string enc = string.IsNullOrWhiteSpace(SecureConnect.PasswordPromptEncryption) ? "AES" : SecureConnect.PasswordPromptEncryption;
 
             if (string.IsNullOrWhiteSpace(ssid)) return;
 
@@ -3647,8 +3843,8 @@ namespace WifiAnalyzerHotspot.ViewModels
             var res = await SecureConnectService.ConnectWithPasswordAsync(
                 ssid,
                 pass,
-                sec,
-                "AES",
+                auth,
+                enc,
                 ConnectedInterface?.InterfaceName);
 
             SecureConnect.IsConnecting = false;
@@ -3681,6 +3877,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         }
 
         private DateTime _lastRoamingSwitchTime = DateTime.MinValue;
+        private int _weakRoamingSamples = 0;
 
         public async Task CheckSmartAutoRoamingAsync()
         {
@@ -3690,6 +3887,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             string currentSsid = ConnectedInterface?.Ssid ?? "";
             if (string.IsNullOrWhiteSpace(currentSsid) || currentSsid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase))
             {
+                _weakRoamingSamples = 0;
                 SecureConnect.RoamingStatusText = "Smart Roaming: Idle (Wi-Fi disconnected)";
                 return;
             }
@@ -3697,6 +3895,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             int currentSignal = ConnectedInterface?.Signal ?? 0;
             if (currentSignal <= 0 || currentSignal > SecureConnect.RoamingSignalThreshold)
             {
+                _weakRoamingSamples = 0;
                 SecureConnect.RoamingStatusText = $"Smart Roaming: Link healthy ({currentSsid} • {currentSignal}%)";
                 return;
             }
@@ -3722,14 +3921,31 @@ namespace WifiAnalyzerHotspot.ViewModels
                 return;
             }
 
-            var target = candidates[0];
-            _lastRoamingSwitchTime = DateTime.UtcNow;
-            SecureConnect.RoamingStatusText = $"🔄 Smart Roam: Handing over from '{currentSsid}' ({currentSignal}%) to '{target.Name}' ({target.SignalPercent}%)...";
-            _timelineService.RecordEvent("Smart Roam", currentSsid, ConnectedInterface?.Bssid ?? "-", ConnectedInterface?.Ipv4 ?? "-",
-                $"Auto-roaming to stronger saved network '{target.Name}' ({target.SignalPercent}% vs {currentSignal}%)");
+            // Dwell guard: require 2 consecutive weak-signal scans before switching APs
+            if (++_weakRoamingSamples < 2)
+            {
+                SecureConnect.RoamingStatusText = $"Smart Roaming: Verifying weak link ({currentSignal}%) before roaming to '{candidates[0].Name}'...";
+                return;
+            }
 
-            await ConnectToSavedProfileAsync(target.Name);
-            SecureConnect.RoamingStatusText = $"✓ Smart Roam: Handed over to '{target.Name}' ({target.SignalPercent}%)";
+            var target = candidates[0];
+            _weakRoamingSamples = 0;
+            string hotspotNote = Hotspot.IsRunning ? " (Active Hotspot may briefly pause during uplink switch)" : "";
+            SecureConnect.RoamingStatusText = $"🔄 Smart Roam: Handing over from '{currentSsid}' ({currentSignal}%) to '{target.Name}' ({target.SignalPercent}%)...{hotspotNote}";
+
+            bool ok = await ConnectToSavedProfileAsync(target.Name);
+            _lastRoamingSwitchTime = DateTime.UtcNow;
+            if (ok)
+            {
+                Stabilizer.TargetSsid = target.Name;
+                _timelineService.RecordEvent("Smart Roam", currentSsid, ConnectedInterface?.Bssid ?? "-", ConnectedInterface?.Ipv4 ?? "-",
+                    $"Auto-roaming to stronger saved network '{target.Name}' ({target.SignalPercent}% vs {currentSignal}%)");
+                SecureConnect.RoamingStatusText = $"✓ Smart Roam: Handed over to '{target.Name}' ({target.SignalPercent}%)";
+            }
+            else
+            {
+                SecureConnect.RoamingStatusText = $"⚠ Smart Roam attempt to '{target.Name}' did not complete (cooldown 30s).";
+            }
         }
 
         #endregion
@@ -3739,6 +3955,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             _isDisposed = true;
             try { _miniWindow?.Close(); } catch { }
             try { SecureConnectService.SetFullPowerMode(false); } catch { }
+            _stabilizerService?.Dispose();
             if (_networkAddressChangedHandler != null)
                 NetworkChange.NetworkAddressChanged -= _networkAddressChangedHandler;
             if (_networkAvailabilityChangedHandler != null)
@@ -3760,6 +3977,7 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             _priorityEngageLock?.Dispose();
             _tcpToggleLock?.Dispose();
+            _liveJitterPing?.Dispose();
             _dnsCacheService?.Dispose();
             // Policy cleanup runs once from App.OnExit; duplicating it here can delete
             // policies while a shutdown engage task is still finishing.

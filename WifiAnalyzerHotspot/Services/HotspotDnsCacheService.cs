@@ -187,9 +187,16 @@ namespace WifiAnalyzerHotspot.Services
                 _cts = new CancellationTokenSource();
                 var token = _cts.Token;
 
-                // 1. UDP Listener on port 53
+                // 1. UDP Listener on port 53 (exclusive bind so Windows ICS port-53 conflicts fail cleanly rather than contend)
                 _listenerSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                _listenerSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                _listenerSocket.ExclusiveAddressUse = true;
+                try
+                {
+                    // Disable SIO_UDP_CONNRESET (ICMP Port Unreachable crashes RecvFrom loops on Windows)
+                    const int SIO_UDP_CONNRESET = -1744830452;
+                    _listenerSocket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0 }, null);
+                }
+                catch { }
 
                 // Never bind to IPAddress.Any (prevents open-resolver vulnerability)
                 _listenerSocket.Bind(new IPEndPoint(listenAddress, 53));
@@ -206,50 +213,66 @@ namespace WifiAnalyzerHotspot.Services
 
                 return true;
             }
+            catch (SocketException sex)
+            {
+                _isRunning = false;
+                IsTcpRelayActive = false;
+                LastError = sex.SocketErrorCode == SocketError.AddressAlreadyInUse
+                    ? $"Port 53 in use by Windows ICS on {bindIp}"
+                    : $"Socket bind error ({sex.SocketErrorCode}): {sex.Message}";
+
+                CleanupBindFailure();
+                OnLog?.Invoke($"[DNS-Cache] Notice: {LastError}. Hotspot using standard system DNS gateway.");
+                return false;
+            }
             catch (Exception ex)
             {
                 _isRunning = false;
                 IsTcpRelayActive = false;
-                LastError = "Port 53 in use by Windows ICS";
+                LastError = $"Bind error: {ex.Message}";
 
-                if (_networkEventsSubscribed)
-                {
-                    try
-                    {
-                        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
-                        NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
-                        _networkEventsSubscribed = false;
-                    }
-                    catch { }
-                }
-
-                try
-                {
-                    _listenerSocket?.Close();
-                    _listenerSocket?.Dispose();
-                    _listenerSocket = null;
-                }
-                catch { }
-
-                try
-                {
-                    _tcpListenerSocket?.Close();
-                    _tcpListenerSocket?.Dispose();
-                    _tcpListenerSocket = null;
-                }
-                catch { }
-
-                try
-                {
-                    _cts?.Cancel();
-                    _cts?.Dispose();
-                    _cts = null;
-                }
-                catch { }
-
-                OnLog?.Invoke($"[DNS-Cache] Notice: Port 53 bound by Windows ICS ({ex.Message}). Hotspot using standard system DNS gateway.");
+                CleanupBindFailure();
+                OnLog?.Invoke($"[DNS-Cache] Notice: {LastError}. Hotspot using standard system DNS gateway.");
                 return false;
             }
+        }
+
+        private void CleanupBindFailure()
+        {
+            if (_networkEventsSubscribed)
+            {
+                try
+                {
+                    NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+                    NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
+                    _networkEventsSubscribed = false;
+                }
+                catch { }
+            }
+
+            try
+            {
+                _listenerSocket?.Close();
+                _listenerSocket?.Dispose();
+                _listenerSocket = null;
+            }
+            catch { }
+
+            try
+            {
+                _tcpListenerSocket?.Close();
+                _tcpListenerSocket?.Dispose();
+                _tcpListenerSocket = null;
+            }
+            catch { }
+
+            try
+            {
+                _cts?.Cancel();
+                _cts?.Dispose();
+                _cts = null;
+            }
+            catch { }
         }
 
         private bool StartTcpListener(IPAddress listenAddress, CancellationToken token)
@@ -257,7 +280,7 @@ namespace WifiAnalyzerHotspot.Services
             try
             {
                 _tcpListenerSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                _tcpListenerSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                _tcpListenerSocket.ExclusiveAddressUse = true;
                 _tcpListenerSocket.Bind(new IPEndPoint(listenAddress, 53));
                 _tcpListenerSocket.Listen(16);
                 Task.Run(() => TcpListenLoopAsync(_tcpListenerSocket, token), token);
@@ -446,9 +469,12 @@ namespace WifiAnalyzerHotspot.Services
                                                 if (rcode == 0)
                                                 {
                                                     uint ttl = ExtractTtl(response);
-                                                    uint maxTtl = isLocal ? 3600u : 60u;
-                                                    var expiresAt = DateTime.UtcNow.AddSeconds(Math.Min(ttl, maxTtl));
-                                                    _cache[parsed.CacheKey] = (response, expiresAt, isLocal);
+                                                    if (ttl > 0)
+                                                    {
+                                                        uint maxTtl = isLocal ? 3600u : 60u;
+                                                        var expiresAt = DateTime.UtcNow.AddSeconds(Math.Min(ttl, maxTtl));
+                                                        _cache[parsed.CacheKey] = (response, expiresAt, isLocal);
+                                                    }
                                                 }
                                                 else if (rcode == 3)
                                                 {
@@ -570,10 +596,13 @@ namespace WifiAnalyzerHotspot.Services
                             if (rcode == 0) // NoError
                             {
                                 uint ttl = ExtractTtl(upstreamResponse);
-                                // If answered by public anycast when local servers are present, cap TTL to 60s
-                                uint maxTtl = isLocal ? 3600u : 60u;
-                                var expiresAt = DateTime.UtcNow.AddSeconds(Math.Min(ttl, maxTtl));
-                                _cache[parsed.CacheKey] = (upstreamResponse, expiresAt, isLocal);
+                                if (ttl > 0)
+                                {
+                                    // If answered by public anycast when local servers are present, cap TTL to 60s
+                                    uint maxTtl = isLocal ? 3600u : 60u;
+                                    var expiresAt = DateTime.UtcNow.AddSeconds(Math.Min(ttl, maxTtl));
+                                    _cache[parsed.CacheKey] = (upstreamResponse, expiresAt, isLocal);
+                                }
                             }
                             else if (rcode == 3) // NXDOMAIN: 30s negative caching
                             {
@@ -935,14 +964,11 @@ namespace WifiAnalyzerHotspot.Services
                 }
 
                 sb.Append(':').Append(qtype).Append(':').Append(qclass);
+                // Omit ephemeral EDNS client cookies / padding from CacheKey so subsequent identical lookups hit cache
                 if (hasOpt)
                 {
                     sb.Append(":edns=1&v=").Append(ednsVersion)
                       .Append(":do=").Append(isDo ? 1 : 0);
-                    if (!string.IsNullOrEmpty(optData))
-                    {
-                        sb.Append("&opt=").Append(optData);
-                    }
                 }
                 else
                 {

@@ -12,6 +12,7 @@ namespace WifiAnalyzerHotspot.Services
 {
     public class HotspotPriorityService
     {
+        private static readonly SemaphoreSlim _priorityLock = new(1, 1);
         private static bool _isPriorityEngaged = false;
         private static bool _priorityVlanConfigured = false;
 
@@ -62,36 +63,44 @@ namespace WifiAnalyzerHotspot.Services
         /// Opt-in flag for auditing/optimizing physical Ethernet adapters to prevent 10 Mbps downshifting.
         /// If null, uses the global static PreserveGigabitLinkSpeed setting.
         /// </param>
-        public async Task<(bool success, string details)> EngageHighestPriorityAsync(bool allowPacerRebind = false, bool? preserveGigabitLinkSpeed = null)
+        public async Task<(bool success, string details)> EngageHighestPriorityAsync(
+            bool allowPacerRebind = false,
+            bool? preserveGigabitLinkSpeed = null,
+            string hotspotSubnetCidr = "192.168.137.0/24")
         {
-            return await Task.Run(async () =>
+            await _priorityLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                try
+                return await Task.Run(async () =>
                 {
-                    // 1. Elevate application process priority to High
                     try
                     {
-                        using var proc = Process.GetCurrentProcess();
-                        proc.PriorityClass = ProcessPriorityClass.High;
-                    }
-                    catch { }
+                        // 1. Elevate application process priority to High
+                        try
+                        {
+                            using var proc = Process.GetCurrentProcess();
+                            proc.PriorityClass = ProcessPriorityClass.High;
+                        }
+                        catch { }
 
-                    // 2. System-level NetQoS & adapter routing via PowerShell script
-                    bool checkPrioVlan = !_priorityVlanConfigured;
-                    bool enableEthOpt = preserveGigabitLinkSpeed ?? PreserveGigabitLinkSpeed;
-                    bool isEntirePc = EnableAntiBufferbloat && !string.IsNullOrEmpty(BufferbloatTarget) &&
-                                      BufferbloatTarget.Contains("Entire PC", StringComparison.OrdinalIgnoreCase);
-                    long downThrottle = (EnableAntiBufferbloat && BufferbloatDownThrottleRateBits > 0) ? BufferbloatDownThrottleRateBits : 0;
-                    long upThrottle = (EnableAntiBufferbloat && BufferbloatUpThrottleRateBits > 0) ? BufferbloatUpThrottleRateBits : 0;
-                    string script = EngageScript
-                        .Replace("__ALLOW_REBIND__", allowPacerRebind ? "$true" : "$false")
-                        .Replace("__CHECK_PRIO_VLAN__", checkPrioVlan ? "$true" : "$false")
-                        .Replace("__BUFFERBLOAT_DOWN_THROTTLE__", downThrottle > 0 ? downThrottle.ToString() : "0")
-                        .Replace("__BUFFERBLOAT_UP_THROTTLE__", upThrottle > 0 ? upThrottle.ToString() : "0")
-                        .Replace("__BUFFERBLOAT_TARGET__", isEntirePc ? "Entire PC" : "Hotspot Only")
-                        .Replace("__UPSTREAM_ADAPTER__", Ps(GetUpstreamAdapterName()));
-                    string output = await RunPowerShellAsync(script, 30000);
-                    Debug.WriteLine($"HotspotPriorityService engage output: {output}");
+                        // 2. System-level NetQoS & adapter routing via PowerShell script
+                        bool checkPrioVlan = !_priorityVlanConfigured;
+                        bool enableEthOpt = preserveGigabitLinkSpeed ?? PreserveGigabitLinkSpeed;
+                        bool isEntirePc = EnableAntiBufferbloat && !string.IsNullOrEmpty(BufferbloatTarget) &&
+                                          BufferbloatTarget.Contains("Entire PC", StringComparison.OrdinalIgnoreCase);
+                        long downThrottle = (EnableAntiBufferbloat && BufferbloatDownThrottleRateBits > 0) ? BufferbloatDownThrottleRateBits : 0;
+                        long upThrottle = (EnableAntiBufferbloat && BufferbloatUpThrottleRateBits > 0) ? BufferbloatUpThrottleRateBits : 0;
+                        string subnet = string.IsNullOrWhiteSpace(hotspotSubnetCidr) ? "192.168.137.0/24" : hotspotSubnetCidr.Trim();
+                        string script = EngageScript
+                            .Replace("__ALLOW_REBIND__", allowPacerRebind ? "$true" : "$false")
+                            .Replace("__CHECK_PRIO_VLAN__", checkPrioVlan ? "$true" : "$false")
+                            .Replace("__BUFFERBLOAT_DOWN_THROTTLE__", downThrottle > 0 ? downThrottle.ToString() : "0")
+                            .Replace("__BUFFERBLOAT_UP_THROTTLE__", upThrottle > 0 ? upThrottle.ToString() : "0")
+                            .Replace("__BUFFERBLOAT_TARGET__", isEntirePc ? "Entire PC" : "Hotspot Only")
+                            .Replace("__HOTSPOT_SUBNET__", Ps(subnet))
+                            .Replace("__UPSTREAM_ADAPTER__", Ps(GetUpstreamAdapterName()));
+                        string output = await RunPowerShellAsync(script, 30000);
+                        Debug.WriteLine($"HotspotPriorityService engage output: {output}");
 
                     var pacerEnabled = new List<string>();
                     var pacerMissing = new List<string>();
@@ -198,11 +207,16 @@ namespace WifiAnalyzerHotspot.Services
 
                     return (true, string.Join(" • ", parts));
                 }
-                catch (Exception ex)
-                {
-                    return (false, $"Priority optimization warning: {ex.Message}");
-                }
-            });
+                    catch (Exception ex)
+                    {
+                        return (false, $"Priority optimization warning: {ex.Message}");
+                    }
+                });
+            }
+            finally
+            {
+                _priorityLock.Release();
+            }
         }
 
         private const string EngageScript = @"
@@ -287,47 +301,48 @@ if ($checkPriorityVlan) {
 $bufferbloatDownThrottle = __BUFFERBLOAT_DOWN_THROTTLE__
 $bufferbloatUpThrottle = __BUFFERBLOAT_UP_THROTTLE__
 $bufferbloatTarget = '__BUFFERBLOAT_TARGET__'
+$hotspotSubnet = '__HOTSPOT_SUBNET__'
 
 try { Remove-NetQosPolicy -Name 'Hotspot_Transit_Up' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 try { Remove-NetQosPolicy -Name 'Hotspot_Transit_Down' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 try { Remove-NetQosPolicy -Name 'Hotspot_PC_Bufferbloat_Up' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
 
 if ($bufferbloatTarget -eq 'Entire PC') {
-    # 1. Global uplink bufferbloat clamp for Entire PC (Precedence 240 beats browsers [64] and transit [128], below caps [245] and blocks [255])
+    # 1. Global uplink bufferbloat clamp for non-hotspot PC apps (Precedence 120: below browsers [122], transit [128], client priorities [130-240], caps [245], blocks [255])
     if ($bufferbloatUpThrottle -gt 0) {
         try {
-            New-NetQosPolicy -Name 'Hotspot_PC_Bufferbloat_Up' -Precedence 240 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_PC_Bufferbloat_Up' -Precedence 120 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
             Get-NetQosPolicy -Name 'Hotspot_PC_Bufferbloat_Up' -ErrorAction Stop | Out-Null
         } catch {
             Add-Result ""QOS_FAIL:Hotspot_PC_Bufferbloat_Up $($_.Exception.Message)""
         }
     }
-    # 2. Hotspot Transit policies: Hotspot clients get High Priority (802.1p=7, DSCP=46) and matching up-throttle
+    # 2. Hotspot Transit policies: Hotspot clients get High Priority (802.1p=7, DSCP=46) and matching up/down throttle
     try {
         if ($bufferbloatUpThrottle -gt 0) {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
         } else {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
         }
     } catch {
         Add-Result ""QOS_FAIL:Hotspot_Transit_Up $($_.Exception.Message)""
     }
     try {
         if ($bufferbloatDownThrottle -gt 0) {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatDownThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatDownThrottle -Confirm:$false -ErrorAction Stop | Out-Null
         } else {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
         }
     } catch {
         Add-Result ""QOS_FAIL:Hotspot_Transit_Down $($_.Exception.Message)""
     }
 } else {
-    # Hotspot Only target: NetQoS throttles apply strictly to 192.168.137.0/24 transit traffic
+    # Hotspot Only target: NetQoS throttles apply strictly to the hotspot subnet transit traffic
     try {
         if ($bufferbloatUpThrottle -gt 0) {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
         } else {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Up' -IPSrcPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
         }
         Get-NetQosPolicy -Name 'Hotspot_Transit_Up' -ErrorAction Stop | Out-Null
     } catch {
@@ -336,9 +351,9 @@ if ($bufferbloatTarget -eq 'Entire PC') {
 
     try {
         if ($bufferbloatDownThrottle -gt 0) {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatDownThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -ThrottleRateActionBitsPerSecond $bufferbloatDownThrottle -Confirm:$false -ErrorAction Stop | Out-Null
         } else {
-            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition '192.168.137.0/24' -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
+            New-NetQosPolicy -Name 'Hotspot_Transit_Down' -IPDstPrefixMatchCondition $hotspotSubnet -PriorityValue8021Action 7 -DSCPAction 46 -Precedence 128 -Confirm:$false -ErrorAction Stop | Out-Null
         }
         Get-NetQosPolicy -Name 'Hotspot_Transit_Down' -ErrorAction Stop | Out-Null
     } catch {
@@ -351,14 +366,19 @@ try {
     Remove-NetQosPolicy -Name 'Hotspot_Gaming_FastPath' -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 } catch {}
 
-# E. Keep desktop browsers below hotspot transit. -AppPathNameMatchCondition does NOT support
-#    wildcards, so the plain executable name is the only form Windows can match.
+# E. Keep desktop browsers below hotspot transit (Precedence 122 > PC_Bufferbloat_Up 120, < Transit 128).
+#    In Entire PC mode, inherit the global upload clamp so browsers keep DSCP 8 deprioritization AND respect bufferbloat shaping.
+#    -AppPathNameMatchCondition does NOT support wildcards, so the plain executable name is the only form Windows can match.
 $browsers = @('chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'vivaldi.exe', 'tor.exe')
 foreach ($b in $browsers) {
     $name = ""Hotspot_Browser_$b""
     try {
         Remove-NetQosPolicy -Name $name -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-        New-NetQosPolicy -Name $name -AppPathNameMatchCondition $b -PriorityValue8021Action 1 -DSCPAction 8 -Precedence 64 -Confirm:$false -ErrorAction Stop | Out-Null
+        if ($bufferbloatTarget -eq 'Entire PC' -and $bufferbloatUpThrottle -gt 0) {
+            New-NetQosPolicy -Name $name -AppPathNameMatchCondition $b -PriorityValue8021Action 1 -DSCPAction 8 -Precedence 122 -ThrottleRateActionBitsPerSecond $bufferbloatUpThrottle -Confirm:$false -ErrorAction Stop | Out-Null
+        } else {
+            New-NetQosPolicy -Name $name -AppPathNameMatchCondition $b -PriorityValue8021Action 1 -DSCPAction 8 -Precedence 122 -Confirm:$false -ErrorAction Stop | Out-Null
+        }
     } catch {
         Add-Result ""QOS_FAIL:$name $($_.Exception.Message)""
     }
@@ -384,6 +404,12 @@ Write-Output ('REMOVED:' + $names.Count)
         /// </summary>
         public void ReleaseHighestPriority()
         {
+            _ = ReleaseHighestPriorityAsync();
+        }
+
+        public async Task ReleaseHighestPriorityAsync()
+        {
+            await _priorityLock.WaitAsync().ConfigureAwait(false);
             try
             {
                 // Restore current process priority to Normal
@@ -394,18 +420,21 @@ Write-Output ('REMOVED:' + $names.Count)
                 }
                 catch { }
 
-                // Restore route metrics and NIC priority/VLAN properties before dropping policies.
-                SystemRestoreService.RunPending();
-
                 try
                 {
-                    _ = RunPowerShellAsync(CleanupScript, 15000);
+                    await RunPowerShellAsync(CleanupScript, 15000).ConfigureAwait(false);
                 }
                 catch { }
 
+                // Restore route metrics and NIC priority/VLAN properties after dropping policies.
+                SystemRestoreService.RunPending();
                 _isPriorityEngaged = false;
             }
             catch { }
+            finally
+            {
+                _priorityLock.Release();
+            }
         }
 
         /// <summary>
@@ -414,24 +443,34 @@ Write-Output ('REMOVED:' + $names.Count)
         /// </summary>
         public static void CleanupAllPolicies()
         {
+            bool lockTaken = false;
             try
             {
-                using var proc = Process.GetCurrentProcess();
-                proc.PriorityClass = ProcessPriorityClass.Normal;
-            }
-            catch { }
+                lockTaken = _priorityLock.Wait(5000);
+                try
+                {
+                    using var proc = Process.GetCurrentProcess();
+                    proc.PriorityClass = ProcessPriorityClass.Normal;
+                }
+                catch { }
 
-            try
+                try
+                {
+                    // Run on the thread pool: this is called from the WPF UI thread during OnExit, and
+                    // blocking there while an await needs that same Dispatcher would deadlock shutdown.
+                    string output = Task.Run(() => RunPowerShellAsync(CleanupScript, 15000)).GetAwaiter().GetResult();
+                    Debug.WriteLine($"HotspotPriorityService cleanup: {output}");
+                }
+                catch { }
+
+                SystemRestoreService.RunPending();
+                _isPriorityEngaged = false;
+            }
+            finally
             {
-                // Run on the thread pool: this is called from the WPF UI thread during OnExit, and
-                // blocking there while an await needs that same Dispatcher would deadlock shutdown.
-                string output = Task.Run(() => RunPowerShellAsync(CleanupScript, 15000)).GetAwaiter().GetResult();
-                Debug.WriteLine($"HotspotPriorityService cleanup: {output}");
+                if (lockTaken)
+                    _priorityLock.Release();
             }
-            catch { }
-
-            SystemRestoreService.RunPending();
-            _isPriorityEngaged = false;
         }
 
         private static async Task<string> RunPowerShellAsync(string script, int timeoutMs = 10000)

@@ -207,9 +207,19 @@ namespace WifiAnalyzerHotspot.Services
             }
         }
 
+        internal static string RedactKeyMaterial(string xml)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(
+                xml,
+                @"<keyMaterial>.*?</keyMaterial>",
+                "<keyMaterial>[REDACTED]</keyMaterial>",
+                System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
         internal static void LogProfileXml(string xml)
         {
-            Log("PROFILE_XML: " + xml.Replace(Environment.NewLine, " "));
+            string redacted = RedactKeyMaterial(xml);
+            Log("PROFILE_XML: " + redacted.Replace(Environment.NewLine, " "));
         }
 
         internal static List<WifiNetwork> GetAvailableNetworks()
@@ -280,8 +290,9 @@ namespace WifiAnalyzerHotspot.Services
             {
                 WlanCloseHandle(handle, IntPtr.Zero);
             }
-            return result.DistinctBy(n => n.Ssid, StringComparer.OrdinalIgnoreCase)
-                         .OrderByDescending(n => n.SignalPercent).ToList();
+            return result.OrderByDescending(n => n.SignalPercent)
+                         .DistinctBy(n => n.Ssid, StringComparer.OrdinalIgnoreCase)
+                         .ToList();
         }
 
         internal static List<string> GetProfileNames()
@@ -319,10 +330,19 @@ namespace WifiAnalyzerHotspot.Services
         {
             if (!string.IsNullOrWhiteSpace(adapterName))
             {
-                foreach (var guid in interfaces)
+                try
                 {
-                    IntPtr listPtr = IntPtr.Zero;
-                    if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero) break;
+                    var matchingNic = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n =>
+                        n.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase) ||
+                        n.Description.Equals(adapterName, StringComparison.OrdinalIgnoreCase));
+                    if (matchingNic != null && Guid.TryParse(matchingNic.Id, out var nicGuid) && interfaces.Contains(nicGuid))
+                        return nicGuid;
+                }
+                catch { }
+
+                IntPtr listPtr = IntPtr.Zero;
+                if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) == 0 && listPtr != IntPtr.Zero)
+                {
                     try
                     {
                         var list = Marshal.PtrToStructure<WLAN_INTERFACE_INFO_LIST>(listPtr);
@@ -332,9 +352,9 @@ namespace WifiAnalyzerHotspot.Services
                         {
                             var info = Marshal.PtrToStructure<WLAN_INTERFACE_INFO>(item);
                             item = new IntPtr(item.ToInt64() + size);
-                            if (info.InterfaceGuid == guid &&
+                            if (interfaces.Contains(info.InterfaceGuid) &&
                                 info.Description.IndexOf(adapterName, StringComparison.OrdinalIgnoreCase) >= 0)
-                                return guid;
+                                return info.InterfaceGuid;
                         }
                     }
                     finally { WlanFreeMemory(listPtr); }
@@ -466,16 +486,6 @@ namespace WifiAnalyzerHotspot.Services
             {
                 var guid = SelectInterface(interfaces, adapterName, handle);
                 if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
-
-                uint disconnectError = WlanDisconnect(handle, ref guid, IntPtr.Zero);
-                if (disconnectError != 0 && disconnectError != 1206 /* ERROR_BAD_PROFILE? still continue */)
-                    Debug.WriteLine($"[NativeWlan] disconnect before connect: {disconnectError}");
-                for (int i = 0; i < 8; i++)
-                {
-                    await Task.Delay(200).ConfigureAwait(false);
-                    var state = QueryCurrentConnection(handle, guid);
-                    if (!state.connected) break;
-                }
 
                 var parameters = new WLAN_CONNECTION_PARAMETERS
                 {

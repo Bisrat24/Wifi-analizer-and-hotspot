@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="Secure Connect — AnyConnect Wi-Fi Manager (v1.7.9)"
+        Title="Secure Connect — AnyConnect Wi-Fi Manager (v1.8.0)"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="580" Width="380"
         MinHeight="440" MinWidth="340"
@@ -89,7 +89,7 @@
             <Setter Property="Padding" Value="12"/>
         </Style>
 
-        <!-- Modern TextBox -->
+        <!-- Modern TextBox with Watermark Tag Support -->
         <Style x:Key="MiniTextBox" TargetType="TextBox">
             <Setter Property="Background" Value="#181C2B"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
@@ -105,8 +105,26 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="6">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+                            <Grid>
+                                <TextBlock x:Name="Watermark"
+                                           Text="{TemplateBinding Tag}"
+                                           Margin="{TemplateBinding Padding}"
+                                           Foreground="#64748B"
+                                           FontSize="{TemplateBinding FontSize}"
+                                           VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Visibility="Collapsed"/>
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                            </Grid>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="Watermark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Watermark" Property="Opacity" Value="0.6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -172,7 +190,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="SECURE CONNECT" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF"/>
                                 <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="6,0,0,0">
-                                    <TextBlock Text="v1.7.9" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                    <TextBlock Text="{Binding AppVersion, FallbackValue='v1.8.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="AnyConnect Wi-Fi Manager" FontSize="10" Foreground="#8F9EBC"/>
@@ -308,21 +326,33 @@
                     <RowDefinition Height="*"/>    <!-- Scrollable Networks -->
                 </Grid.RowDefinitions>
 
-                <!-- Search & Refresh Toolbar -->
-                <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="True">
-                    <Button DockPanel.Dock="Right" Command="{Binding RefreshSecureConnectNetworksCommand}"
-                            Style="{StaticResource MiniModernBtn}" Height="30" Width="32" Padding="0" Margin="6,0,0,0" ToolTip="Refresh visible Wi-Fi networks now">
-                        <TextBlock Text="🔄" FontSize="12" HorizontalAlignment="Center"/>
-                    </Button>
-                    <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.IsAutoRefreshEnabled}"
-                              Content="Auto (4s)" Foreground="#A3B1CC" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0" Cursor="Hand"
-                              ToolTip="Auto-refresh available networks every 4 seconds"/>
-                    <TextBox Style="{StaticResource MiniTextBox}" Text="{Binding SecureConnect.SearchFilter, UpdateSourceTrigger=PropertyChanged}"
-                             Tag="Filter networks or SSID..." Height="30"/>
-                </DockPanel>
+                <!-- Search, View Toggle & Refresh Toolbar -->
+                <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                    <DockPanel Margin="0,0,0,6" LastChildFill="True">
+                        <Button DockPanel.Dock="Right" Command="{Binding RefreshSecureConnectNetworksCommand}"
+                                Style="{StaticResource MiniModernBtn}" Height="30" Width="32" Padding="0" Margin="6,0,0,0" ToolTip="Refresh visible Wi-Fi networks now">
+                            <TextBlock Text="🔄" FontSize="12" HorizontalAlignment="Center"/>
+                        </Button>
+                        <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.IsAutoRefreshEnabled}"
+                                  Content="Auto (4s)" Foreground="#A3B1CC" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0" Cursor="Hand"
+                                  ToolTip="Auto-refresh available networks every 4 seconds"/>
+                        <TextBox Style="{StaticResource MiniTextBox}" Text="{Binding SecureConnect.SearchFilter, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="Filter networks or SSID..." Height="30"/>
+                    </DockPanel>
+                    <DockPanel LastChildFill="False">
+                        <ToggleButton x:Name="ShowSavedProfilesToggle" DockPanel.Dock="Left" Cursor="Hand"
+                                      Background="#181E30" Foreground="#00E5FF" BorderBrush="#2D354D" BorderThickness="1"
+                                      Padding="8,3" FontSize="10" FontWeight="SemiBold"
+                                      Content="Manage Saved Profiles &amp; Roaming"/>
+                        <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"
+                                  Content="Auto-Roam" Foreground="#00E5FF" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" Cursor="Hand"
+                                  ToolTip="Automatically switch to stronger saved Wi-Fi networks when signal drops below threshold"/>
+                    </DockPanel>
+                </StackPanel>
 
-                <!-- Scrollable List of Available Networks -->
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <!-- Scrollable List of Available Networks OR Saved Profiles -->
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Visibility="{Binding IsChecked, ElementName=ShowSavedProfilesToggle, Converter={StaticResource BoolVisConv}, ConverterParameter=Inverse}">
                     <ItemsControl ItemsSource="{Binding SecureConnect.AvailableNetworks}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -373,6 +403,38 @@
                                                     <TextBlock Text="Connect" FontSize="11"/>
                                                 </StackPanel>
                                             </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <!-- Saved Profiles View -->
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Visibility="{Binding IsChecked, ElementName=ShowSavedProfilesToggle, Converter={StaticResource BoolVisConv}}">
+                    <ItemsControl ItemsSource="{Binding SecureConnect.SavedProfiles}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#161B29" BorderBrush="#232C42" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Authentication}" FontSize="9" Foreground="#8F9EBC"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Style="{StaticResource MiniEmeraldBtn}" Height="26" Padding="8,2" Margin="0,0,6,0" Content="Connect"
+                                                    Command="{Binding DataContext.ConnectToSavedProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{StaticResource MiniModernBtn}" Height="26" Padding="8,2" Content="Forget"
+                                                    Foreground="#FF5252" BorderBrush="#FF1744"
+                                                    Command="{Binding DataContext.ForgetProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    CommandParameter="{Binding}"/>
                                         </StackPanel>
                                     </Grid>
                                 </Border>

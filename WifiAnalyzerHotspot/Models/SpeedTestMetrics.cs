@@ -114,6 +114,9 @@ namespace WifiAnalyzerHotspot.Models
         private string _ipv4 = "-";
         private string _gateway = "-";
         private string _mac = "-";
+        private string _dnsServers = "-";
+        private string _subnetMask = "-";
+        private string _dhcpStatus = "-";
 
         public string InterfaceName
         {
@@ -130,7 +133,7 @@ namespace WifiAnalyzerHotspot.Models
         public string Ssid
         {
             get => _ssid;
-            set { _ssid = value; OnPropertyChanged(); }
+            set { _ssid = value; OnPropertyChanged(); OnPropertyChanged(nameof(ChannelBandSummary)); }
         }
 
         public string Bssid
@@ -142,14 +145,19 @@ namespace WifiAnalyzerHotspot.Models
         public string Band
         {
             get => _band;
-            set { _band = value; OnPropertyChanged(); }
+            set { _band = value; OnPropertyChanged(); OnPropertyChanged(nameof(ChannelBandSummary)); }
         }
 
         public int Channel
         {
             get => _channel;
-            set { _channel = value; OnPropertyChanged(); }
+            set { _channel = value; OnPropertyChanged(); OnPropertyChanged(nameof(ChannelBandSummary)); }
         }
+
+        public string ChannelBandSummary =>
+            _channel > 0
+                ? $"Channel {_channel} ({_band})"
+                : (!string.IsNullOrWhiteSpace(_band) && _band != "-" ? _band : "Wired / Inactive");
 
         public string RadioType
         {
@@ -166,14 +174,16 @@ namespace WifiAnalyzerHotspot.Models
         public int Signal
         {
             get => _signal;
-            set { _signal = value; OnPropertyChanged(); }
+            set { _signal = value; OnPropertyChanged(); OnPropertyChanged(nameof(SignalSummary)); }
         }
 
         public int Rssi
         {
             get => _rssi;
-            set { _rssi = value; OnPropertyChanged(); }
+            set { _rssi = value; OnPropertyChanged(); OnPropertyChanged(nameof(SignalSummary)); }
         }
+
+        public string SignalSummary => _signal > 0 ? $"{_signal}% ({_rssi} dBm)" : "-";
 
         public double RxRateMbps
         {
@@ -203,6 +213,24 @@ namespace WifiAnalyzerHotspot.Models
         {
             get => _mac;
             set { _mac = value; OnPropertyChanged(); }
+        }
+
+        public string DnsServers
+        {
+            get => _dnsServers;
+            set { _dnsServers = value; OnPropertyChanged(); }
+        }
+
+        public string SubnetMask
+        {
+            get => _subnetMask;
+            set { _subnetMask = value; OnPropertyChanged(); }
+        }
+
+        public string DhcpStatus
+        {
+            get => _dhcpStatus;
+            set { _dhcpStatus = value; OnPropertyChanged(); }
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

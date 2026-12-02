@@ -57,7 +57,10 @@ namespace WifiAnalyzerHotspot.Services
 
                 // 0. Backup original ECN state if not already captured
                 string currentEcn = await QueryCurrentEcnCapabilityAsync(token).ConfigureAwait(false);
-                _originalTcpBackup["__GLOBAL__|ECNCapability"] = currentEcn;
+                if (!_originalTcpBackup.ContainsKey("__GLOBAL__|ECNCapability") && IsKnownEcn(currentEcn))
+                {
+                    _originalTcpBackup["__GLOBAL__|ECNCapability"] = currentEcn;
+                }
                 bool ecnKnown = IsKnownEcn(currentEcn);
 
                 int modifiedCount = 0;
@@ -91,19 +94,11 @@ namespace WifiAnalyzerHotspot.Services
                         SystemRestoreService.Stage("Ecn", $"netsh int tcp set global ecncapability={currentEcn}");
                     try
                     {
-                        var psi = new ProcessStartInfo
-                        {
-                            FileName = "netsh.exe",
-                            Arguments = "int tcp set global ecncapability=enabled",
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardOutput = true
-                        };
-                        using var proc = Process.Start(psi);
-                        if (proc != null)
-                        {
-                            await proc.WaitForExitAsync(token).ConfigureAwait(false);
-                        }
+                        await ProcessRunner.RunAsync(
+                            "netsh.exe",
+                            new[] { "int", "tcp", "set", "global", "ecncapability=enabled" },
+                            timeoutMs: 5000,
+                            token: token).ConfigureAwait(false);
                         string verifiedEcn = await QueryCurrentEcnCapabilityAsync(token).ConfigureAwait(false);
                         if (verifiedEcn == "enabled")
                         {
@@ -190,18 +185,14 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     try
                     {
-                        var psi = new ProcessStartInfo
+                        var result = await ProcessRunner.RunAsync(
+                            "netsh.exe",
+                            new[] { "int", "tcp", "set", "global", $"ecncapability={savedEcn}" },
+                            timeoutMs: 5000,
+                            token: token).ConfigureAwait(false);
+                        if (result.Completed)
                         {
-                            FileName = "netsh.exe",
-                            Arguments = $"int tcp set global ecncapability={savedEcn}",
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardOutput = true
-                        };
-                        using var proc = Process.Start(psi);
-                        if (proc != null)
-                        {
-                            await proc.WaitForExitAsync(token).ConfigureAwait(false);
+                            SystemRestoreService.Release("Ecn");
                         }
                         onLog?.Invoke($"[TCP-Tuning] ECN capability restored to '{savedEcn}'.");
                     }
@@ -258,20 +249,10 @@ namespace WifiAnalyzerHotspot.Services
             // 1. Try netsh show global
             try
             {
-                var psi = new ProcessStartInfo
+                var res = await ProcessRunner.RunAsync("netsh.exe", new[] { "int", "tcp", "show", "global" }, timeoutMs: 4000, token: token).ConfigureAwait(false);
+                if (res.Completed && !string.IsNullOrWhiteSpace(res.Output))
                 {
-                    FileName = "netsh.exe",
-                    Arguments = "int tcp show global",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true
-                };
-                using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    string output = await proc.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
-                    await proc.WaitForExitAsync(token).ConfigureAwait(false);
-                    foreach (var line in output.Split('\n'))
+                    foreach (var line in res.Output.Split('\n'))
                     {
                         if (line.Contains("ECN", StringComparison.OrdinalIgnoreCase))
                         {
@@ -292,19 +273,10 @@ namespace WifiAnalyzerHotspot.Services
             // 2. Fallback: PowerShell Get-NetTCPSetting (language-independent .NET enum)
             try
             {
-                var psi = new ProcessStartInfo
+                var psRes = await ProcessRunner.RunPowerShellAsync("(Get-NetTCPSetting -SettingName Internet).EcnCapability", timeoutMs: 5000, token: token).ConfigureAwait(false);
+                if (psRes.Completed && !string.IsNullOrWhiteSpace(psRes.Output))
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -NonInteractive -Command \"(Get-NetTCPSetting -SettingName Internet).EcnCapability\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true
-                };
-                using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    string output = (await proc.StandardOutput.ReadToEndAsync().ConfigureAwait(false)).Trim().ToLowerInvariant();
-                    await proc.WaitForExitAsync(token).ConfigureAwait(false);
+                    string output = psRes.Output.Trim().ToLowerInvariant();
                     if (output.Contains("enabled")) return "enabled";
                     if (output.Contains("disabled")) return "disabled";
                     if (output.Contains("default")) return "default";

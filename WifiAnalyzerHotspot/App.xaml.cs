@@ -58,6 +58,8 @@ namespace WifiAnalyzerHotspot
         public static readonly int WM_SHOWME = RegisterWindowMessage("WIFI_ANALYZER_AND_HOTSPOT_SHOWME");
 
         private static Mutex? _singleInstanceMutex;
+        private static bool _ownsInstanceMutex = false;
+        public static Task StartupRestoreTask { get; private set; } = Task.CompletedTask;
         public static bool IsStartMinimized { get; private set; } = false;
         public static bool IsAdministrator { get; private set; } = false;
         public static bool IsSessionEnding { get; private set; } = false;
@@ -148,10 +150,13 @@ namespace WifiAnalyzerHotspot
 
             // 3. Single instance enforcement
             _singleInstanceMutex = new Mutex(true, "WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24", out bool isNewInstance);
+            _ownsInstanceMutex = isNewInstance;
             if (!isNewInstance)
             {
                 // Another instance is already running; wake it up and bring to front
                 PostMessage(HWND_BROADCAST, WM_SHOWME, IntPtr.Zero, IntPtr.Zero);
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
                 Shutdown();
                 return;
             }
@@ -159,22 +164,13 @@ namespace WifiAnalyzerHotspot
             base.OnStartup(e);
 
             // 3b. Replay any system settings left changed by a crash or forced exit.
-            Task.Run(() => Services.SystemRestoreService.RunPending());
+            StartupRestoreTask = Task.Run(() => Services.SystemRestoreService.RunPending());
 
             // 4. Elevate process priority to High (High responsiveness without starving OS input/audio/DWM)
             try
             {
                 using var proc = Process.GetCurrentProcess();
                 proc.PriorityClass = ProcessPriorityClass.High;
-            }
-            catch { }
-
-            // 5. Engage Win32 execution lock on the persistent UI thread so Windows does not sleep or throttle Wi-Fi
-            try
-            {
-                SetThreadExecutionState(EXECUTION_STATE.ES_CONTINUOUS |
-                                        EXECUTION_STATE.ES_SYSTEM_REQUIRED |
-                                        EXECUTION_STATE.ES_AWAYMODE_REQUIRED);
             }
             catch { }
 
@@ -188,6 +184,25 @@ namespace WifiAnalyzerHotspot
             DispatcherUnhandledException += App_DispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
             TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;
+
+            // 9. Launch MainWindow without taskbar/screen flash when --minimized
+            var win = new MainWindow();
+            MainWindow = win;
+            if (IsStartMinimized)
+            {
+                win.ShowInTaskbar = false;
+                win.ShowActivated = false;
+                win.Opacity = 0;
+                win.WindowState = WindowState.Minimized;
+                win.Show();
+                win.Hide();
+                win.Opacity = 1;
+                win.ShowInTaskbar = true;
+            }
+            else
+            {
+                win.Show();
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)
@@ -208,7 +223,10 @@ namespace WifiAnalyzerHotspot
 
             try
             {
-                _singleInstanceMutex?.ReleaseMutex();
+                if (_ownsInstanceMutex)
+                {
+                    _singleInstanceMutex?.ReleaseMutex();
+                }
                 _singleInstanceMutex?.Dispose();
                 _singleInstanceMutex = null;
             }

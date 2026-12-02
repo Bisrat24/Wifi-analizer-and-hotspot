@@ -34,24 +34,19 @@ namespace WifiAnalyzerHotspot.Services
             _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Cache-Control", "no-cache");
         }
 
-        // Diverse global multi-CDN endpoints (resilient against regional ISP blocks & CDN throttling)
+        // Diverse global multi-CDN endpoints (>=10 MB streaming payloads for accurate link saturation)
         private static readonly string[] CandidateDownloadUrls =
         {
+            "https://speed.cloudflare.com/__down?bytes=25000000",
             "https://proof.ovh.net/files/10Mb.dat",
-            "https://proof.ovh.net/files/1Mb.dat",
-            "https://ajax.aspnetcdn.com/ajax/jQuery/jquery-3.7.1.min.js",
-            "https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js",
-            "https://httpbin.org/bytes/1000000",
             "https://speed.hetzner.de/10MB.bin",
-            "https://speed.cloudflare.com/__down?bytes=25000000"
+            "https://proof.ovh.net/files/100Mb.dat"
         };
 
         private static readonly string[] CandidateUploadUrls =
         {
-            "https://httpbin.org/post",
-            "https://proof.ovh.net/cgi-bin/test.cgi",
-            "https://postman-echo.com/post",
-            "https://speed.cloudflare.com/__up"
+            "https://speed.cloudflare.com/__up",
+            "https://proof.ovh.net/cgi-bin/test.cgi"
         };
 
         private static readonly string[] PingTargets = { "1.1.1.1", "8.8.8.8", "9.9.9.9", "4.2.2.2" };
@@ -62,8 +57,13 @@ namespace WifiAnalyzerHotspot.Services
             try
             {
                 UI(() => { metrics.Stage = SpeedTestStage.Ping; metrics.StatusMessage = "Measuring latency & jitter..."; metrics.Progress = 5; });
-                await TestPingAsync(metrics, ct);
+                bool online = await TestPingAsync(metrics, ct);
                 if (ct.IsCancellationRequested) return;
+                if (!online)
+                {
+                    UI(() => { metrics.Stage = SpeedTestStage.Failed; metrics.StatusMessage = "No internet route reachable for speed test."; metrics.Progress = 0; onGauge(0); });
+                    return;
+                }
 
                 UI(() => { metrics.Stage = SpeedTestStage.Download; metrics.StatusMessage = "Selecting best CDN & testing download..."; metrics.Progress = 20; });
                 await TestDownloadAsync(metrics, onGauge, ct);
@@ -86,35 +86,71 @@ namespace WifiAnalyzerHotspot.Services
             }
             catch (Exception ex)
             {
-                UI(() => { metrics.Stage = SpeedTestStage.Completed; metrics.StatusMessage = $"Completed: {ex.Message}"; onGauge(metrics.DownloadMbps); });
+                UI(() => { metrics.Stage = SpeedTestStage.Failed; metrics.StatusMessage = $"Speed test failed: {ex.Message}"; metrics.Progress = 0; onGauge(0); });
             }
         }
 
         // ─────────────────────────────────────────────────────────────────────────────
-        private async Task TestPingAsync(SpeedTestMetrics metrics, CancellationToken ct)
+        private async Task<bool> TestPingAsync(SpeedTestMetrics metrics, CancellationToken ct)
         {
+            // 1. Discover fastest reachable endpoint first so jitter is measured against ONE consistent server
+            string bestTarget = "1.1.1.1";
+            double bestLatency = double.MaxValue;
+            using var probePing = new Ping();
+            foreach (string target in PingTargets)
+            {
+                if (ct.IsCancellationRequested) return false;
+                try
+                {
+                    var reply = await probePing.SendPingAsync(target, 900).WaitAsync(ct);
+                    if (reply.Status == IPStatus.Success && reply.RoundtripTime < bestLatency)
+                    {
+                        bestLatency = reply.RoundtripTime;
+                        bestTarget = target;
+                    }
+                }
+                catch { }
+            }
+
             using var ping = new Ping();
             var latencies = new List<double>();
+            bool useTcpFallback = bestLatency == double.MaxValue;
 
             for (int i = 0; i < 6 && !ct.IsCancellationRequested; i++)
             {
-                string target = PingTargets[i % PingTargets.Length];
                 try
                 {
-                    var reply = await ping.SendPingAsync(target, 1200);
-                    if (reply.Status == IPStatus.Success)
+                    if (!useTcpFallback)
                     {
-                        latencies.Add(reply.RoundtripTime);
+                        var sw = Stopwatch.StartNew();
+                        var reply = await ping.SendPingAsync(bestTarget, 1200).WaitAsync(ct);
+                        sw.Stop();
+                        if (reply.Status == IPStatus.Success)
+                        {
+                            latencies.Add(Math.Max(0.1, reply.RoundtripTime > 0 ? reply.RoundtripTime : sw.Elapsed.TotalMilliseconds));
+                        }
+                        else
+                        {
+                            double t = await TcpLatencyAsync(bestTarget, 443, ct);
+                            if (t > 0) latencies.Add(t);
+                        }
                     }
                     else
                     {
-                        double t = await TcpLatencyAsync(target, 443);
-                        if (t > 0) latencies.Add(t);
+                        string target = PingTargets[i % PingTargets.Length];
+                        double t = await TcpLatencyAsync(target, 443, ct);
+                        if (t > 0)
+                        {
+                            bestTarget = target;
+                            useTcpFallback = false;
+                            latencies.Add(t);
+                        }
                     }
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch
                 {
-                    double t = await TcpLatencyAsync(target, 443);
+                    double t = await TcpLatencyAsync(bestTarget, 443, ct);
                     if (t > 0) latencies.Add(t);
                 }
 
@@ -130,20 +166,23 @@ namespace WifiAnalyzerHotspot.Services
                     ? Enumerable.Range(1, latencies.Count - 1).Select(i => Math.Abs(latencies[i] - latencies[i - 1])).Average()
                     : 0;
                 UI(() => { metrics.PingMs = Math.Round(avg, 1); metrics.JitterMs = Math.Round(jitter, 1); });
+                return true;
             }
             else
             {
                 UI(() => { metrics.PingMs = 0; metrics.JitterMs = 0; });
+                return false;
             }
         }
 
-        private static async Task<double> TcpLatencyAsync(string host, int port)
+        private static async Task<double> TcpLatencyAsync(string host, int port, CancellationToken ct)
         {
             try
             {
                 var sw = Stopwatch.StartNew();
                 using var tcp = new TcpClient();
-                using var cts = new CancellationTokenSource(800);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(900);
                 await tcp.ConnectAsync(host, port, cts.Token);
                 sw.Stop();
                 return sw.Elapsed.TotalMilliseconds;
@@ -183,15 +222,14 @@ namespace WifiAnalyzerHotspot.Services
             var sorted = responsive.OrderBy(r => r.latency).Select(r => r.url).ToList();
             if (sorted.Count == 0)
             {
-                // Fallback guarantee
+                sorted.Add("https://speed.cloudflare.com/__down?bytes=25000000");
                 sorted.Add("https://proof.ovh.net/files/10Mb.dat");
-                sorted.Add("https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js");
             }
             return sorted;
         }
 
         // ─────────────────────────────────────────────────────────────────────────────
-        // DOWNLOAD — 4 parallel streams, continuous loop, 700 ms sliding window
+        // DOWNLOAD — 4 parallel streams, continuous loop, 800 ms sliding window
         private async Task TestDownloadAsync(SpeedTestMetrics metrics, Action<double> onGauge, CancellationToken ct)
         {
             const int TEST_MS = 7000;
@@ -278,13 +316,11 @@ namespace WifiAnalyzerHotspot.Services
             try { await Task.WhenAll(tasks); } catch { }
             sw.Stop();
 
-            // Real measured speed
+            // Unbiased steady-state post-ramp average
             double final;
             if (samples.Count >= 3)
             {
-                samples.Sort();
-                var top = samples.Skip((int)(samples.Count * 0.35)).ToList();
-                final = top.Average();
+                final = samples.Average();
             }
             else if (totalBytes > 0 && sw.ElapsedMilliseconds > 0)
             {
@@ -299,24 +335,60 @@ namespace WifiAnalyzerHotspot.Services
             UI(() => { metrics.DownloadMbps = final; onGauge(final); });
         }
 
+        // Custom HttpContent reporting transmitted bytes in real time so slow uplinks don't report 0.00 Mbps
+        private sealed class ProgressPayloadContent : HttpContent
+        {
+            private readonly byte[] _data;
+            private readonly Action<int> _onBytesWritten;
+
+            public ProgressPayloadContent(byte[] data, Action<int> onBytesWritten)
+            {
+                _data = data;
+                _onBytesWritten = onBytesWritten;
+                Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            }
+
+            protected override async Task SerializeToStreamAsync(System.IO.Stream stream, System.Net.TransportContext? context)
+            {
+                const int sliceSize = 16 * 1024;
+                int offset = 0;
+                while (offset < _data.Length)
+                {
+                    int chunk = Math.Min(sliceSize, _data.Length - offset);
+                    await stream.WriteAsync(_data.AsMemory(offset, chunk)).ConfigureAwait(false);
+                    offset += chunk;
+                    _onBytesWritten(chunk);
+                }
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = _data.Length;
+                return true;
+            }
+        }
+
         // ─────────────────────────────────────────────────────────────────────────────
-        // UPLOAD — streaming push to responsive servers with continuous chunk delivery
+        // UPLOAD — streaming push with live byte progress and zero echo bloat
         private async Task TestUploadAsync(SpeedTestMetrics metrics, Action<double> onGauge, CancellationToken ct)
         {
             const int TEST_MS = 6000;
             const int STREAMS = 3;
-            const int CHUNK = 256 * 1024; // 256 KB per payload chunk
-            const int RAMP_MS = 800;
+            const int CHUNK = 512 * 1024; // 512 KB per payload chunk
+            const int RAMP_MS = 900;
 
             // Probe reachable upload target
-            string uploadUrl = "https://httpbin.org/post";
+            string uploadUrl = CandidateUploadUrls[0];
             foreach (var candidate in CandidateUploadUrls)
             {
+                if (ct.IsCancellationRequested) return;
                 try
                 {
-                    using var probeCts = new CancellationTokenSource(1200);
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(1500);
                     using var testContent = new ByteArrayContent(new byte[1024]);
-                    var testResp = await _httpClient.PostAsync(candidate, testContent, probeCts.Token);
+                    using var req = new HttpRequestMessage(HttpMethod.Post, candidate) { Content = testContent };
+                    using var testResp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
                     if (testResp.IsSuccessStatusCode)
                     {
                         uploadUrl = candidate;
@@ -346,16 +418,16 @@ namespace WifiAnalyzerHotspot.Services
                         try
                         {
                             string url = $"{uploadUrl}?s={sid}&t={DateTime.UtcNow.Ticks}";
-                            using var content = new ByteArrayContent(payload);
-                            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                            using var content = new ProgressPayloadContent(payload, bytes => Interlocked.Add(ref totalSent, bytes));
+                            using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
 
                             using var chunkCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                            chunkCts.CancelAfter(3500);
+                            chunkCts.CancelAfter(5000);
 
-                            using var resp = await _httpClient.PostAsync(url, content, chunkCts.Token);
-                            if (resp.IsSuccessStatusCode)
+                            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, chunkCts.Token);
+                            if (!resp.IsSuccessStatusCode)
                             {
-                                Interlocked.Add(ref totalSent, CHUNK);
+                                await Task.Delay(50, cts.Token);
                             }
                         }
                         catch (OperationCanceledException) { break; }
@@ -404,9 +476,7 @@ namespace WifiAnalyzerHotspot.Services
             double finalUp;
             if (samples.Count >= 3)
             {
-                samples.Sort();
-                var top = samples.Skip((int)(samples.Count * 0.25)).ToList();
-                finalUp = top.Average();
+                finalUp = samples.Average();
             }
             else if (totalSent > 0 && sw.ElapsedMilliseconds > 0)
             {

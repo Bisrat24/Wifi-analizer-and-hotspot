@@ -9,8 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned
-- Detailed packet capture telemetry and QoS deep inspection.
+---
+
+## [v1.8.0] - 2026-12-02
+
+### Added
+- **Security, State Integrity & Settings Modal Isolation:**
+  - Zeroed unmanaged DPAPI buffers (`inBlob.PbData`, `outPtr`) and managed plaintext arrays inside `DpapiSecret`; redacted `<keyMaterial>` elements in `NativeWlanService.RedactKeyMaterial` / `LogProfileXml`.
+  - Added `.bak` rollback safety and `LoadInternal(out bool loadFailed)` protection in `SecureConnectProfileStore` so temporary read/decryption errors never wipe saved profiles on `Upsert`/`Remove`.
+  - Scoped `SystemRestoreService.RunPending()` removals to the exact staged entry snapshot and added `LegacyAdapterBoosterService` full registry/AutoTuning backup & restore (`SystemRestoreService`).
+  - Added `AppSettingsModel` modal staging (`CloneModalSettings`, `CopyModalSettingsFrom`, `ResetModalSettingsToDefaults`) so Settings Cancel discards edits and Settings Reset stays isolated from Hotspot client rules.
+  - Added UI controls for optional manual proxy credentials (`ProxyUsername`/`ProxyPassword`), `MinimizeToTrayOnClose`, and a mini-window toggle for **Saved Profiles & Auto-Roaming** in `SecureConnectWindow.xaml`.
+  - Expanded `Services/SelfCheck.cs` with coverage for OWE/TKIP/Hidden profile XML, passphrase redaction, QR V7 Mask-0 & V8–V10 capacity/overflow, `KeepAliveScheduler` backoff jitter, bonded 5 GHz channel analysis, modal reset isolation, and `v1.8.0` consistency.
+
+### Changed
+- **RF Spectrum Analyzer, Speed Test & Live Telemetry Refinement:**
+  - Upgraded `ChannelAnalysisService` with full 20/40/80/160/320 MHz primary/bonded overlap accounting on 5 GHz and 6 GHz, 2.4 GHz ch 12–14 ratings, DFS labels, and non-DFS 5 GHz SoftAP steering preference.
+  - Updated `SpectrumCanvas` (`ClipToBounds`, live DPI lookup, `DataRevision`, visual center placement for bonded channels, clamped labels) and `RssiTimelineCanvas` (`Loaded` re-attachment, frozen brushes, single-sample dot).
+  - Enhanced `WifiScannerService` with GUID/MAC adapter correlation, Ethernet uplink fallback, IPv4 subnet/DNS/DHCP details, post-block band/frequency resolution, and `_hardwareScanLock` throttling.
+  - Refined `SpeedTestService` (single fastest server ping/jitter, `≥10 MB` download probe filter, streaming upload via `ProgressPayloadContent`, offline `SpeedTestStage.Failed`), `SpeedGauge` dynamic up-to-1000 scaling, `NetworkMonitorService` IPv4+IPv6 stats excluding virtual Hotspot/VPN adapters, and MainViewModel rolling 300-packet RTT histogram + off-UI ping with `↺ Reset`.
+- **Hotspot, NetQoS, Legacy Boosters & Zero-Latency DNS:**
+  - Migrated Hotspot Start, Stop, Configure, and Reset operations in `HotspotService` to in-process WinRT (`NetworkOperatorTetheringManager`), removing repeated PowerShell subprocess spawns, and propagated dynamic `DetectOptimalIcsSubnet()` across `HotspotPriorityService`, `SetGuestIsolationAsync`, `HotspotDnsCacheService`, and `NativeArpHelper`.
+  - Unified per-client QoS bandwidth caps and 802.1p/DSCP priorities (`Hotspot_QoS_*` + `Hotspot_Prio_*`) with IP resolution before validation, inherited Anti-Bufferbloat clamping, and non-colliding `Hotspot_PC_Bufferbloat_Up` / `Hotspot_Browser_*` precedence; batched block/unblock/disconnect operations.
+  - Scoped `App.AcquireSystemWakeLock` strictly to active `Hotspot.IsRunning && NeverSleep247Hotspot`, preserved paused-client state across starts, cleared uptime on external OS shutdown, and upgraded `QrCodeService` to Version 1–10 with 8-mask ISO penalty evaluation.
+- **Connection Stabilizer, Secure Connect, Auto-Roaming & System Tray UI:**
+  - Implemented `IDisposable` on `ConnectionStabilizerService`, wired `UseHttpHeadCaptivePortal` (with HTTP 403/405 GET fallback), `AutoDetectCaptivePortalRedirect`, `ProbeTimeoutMs`, `KeepAliveTarget` honoring, dual-stack IPv4/IPv6 checks, `KeepAliveScheduler` backoff jitter, and Secure Connect fallback in `ConnectToWifiAsync`.
+  - Added full `OWE` (`IsSecured = false`), `WPA-Personal`, `TKIP`, and hidden `<nonBroadcast>true</nonBroadcast>` support in `SecureConnectService` / `WifiNetwork`; fixed `NativeWlanService.SelectInterface` and strength-before-distinct ordering; added 2-sample dwell guard and success-gated cooldown to `CheckSmartAutoRoamingAsync`.
+  - Froze `Converters.cs` brushes, added global dark `ComboBox` styling in `App.xaml`, fixed `--minimized` silent tray startup, added `ChangeWindowMessageFilterEx` for cross-privilege `WM_SHOWME`, and enhanced `TrayIconManager` with dynamic tooltip/Hotspot toggle and proper hook disposal.
+  - Bumped application version to `v1.8.0` across title bars, sidebar badges, `MainViewModel.AppVersionString`, assembly metadata, and `SelfCheck`.
+
+### Fixed
+- Fixed duplicate XAML `Command` double-toggle on `ForceMaxWifiPower` and `EnableLegacyAdapterBoost` checkboxes, removed raw `TargetSsid = "Africa"` default, serialized `StartupTask` registration, and fixed `Stabilizer.PropertyChanged` allowlist guard so 1-second metrics updates no longer trigger background DPAPI settings writes.
+- Fixed UDP/TCP port-53 exclusive binding & `SIO_UDP_CONNRESET` handling in `HotspotDnsCacheService`, prevented caching `TTL=0` DNS records, fixed `SCORE` header vertical clipping in Ratings grids, and eliminated EDNS suffix cache pollution.
 
 ---
 

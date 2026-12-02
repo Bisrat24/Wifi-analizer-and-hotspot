@@ -22,7 +22,9 @@ namespace WifiAnalyzerHotspot.Services
             if (_consecutiveFailures > 0)
             {
                 int multiplier = 1 << Math.Min(_consecutiveFailures, 3);
-                delay = Math.Min(baseMs * 8, baseMs * multiplier);
+                int backoffMs = Math.Min(baseMs * 8, baseMs * multiplier);
+                int backoffJitter = Math.Max(10, backoffMs / 10);
+                delay = backoffMs + _random.Next(-backoffJitter, backoffJitter + 1);
             }
             return Math.Max(200, delay);
         }

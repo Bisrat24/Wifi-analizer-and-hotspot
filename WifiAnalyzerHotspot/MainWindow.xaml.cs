@@ -15,6 +15,10 @@ namespace WifiAnalyzerHotspot
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr pChangeFilterStruct);
+
+        private const uint MSGFLT_ALLOW = 1;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const int DWMWA_BORDER_COLOR = 34;
@@ -22,6 +26,7 @@ namespace WifiAnalyzerHotspot
         private const int DWMWA_TEXT_COLOR = 36;
 
         private TrayIconManager? _trayManager;
+        private HwndSource? _hwndSource;
         private bool _isExplicitExit = false;
         private bool _hasShownBalloon = false;
 
@@ -36,8 +41,8 @@ namespace WifiAnalyzerHotspot
                 App.LogStartupMilestone("MainWindow.Loaded event fired");
                 var wih = new WindowInteropHelper(this);
                 var hwnd = wih.EnsureHandle();
-                var source = HwndSource.FromHwnd(hwnd);
-                source?.AddHook(WndProc);
+                _hwndSource = HwndSource.FromHwnd(hwnd);
+                _hwndSource?.AddHook(WndProc);
 
                 ApplyDarkThemeToTitleBar();
 
@@ -74,7 +79,29 @@ namespace WifiAnalyzerHotspot
                         vm.OpenSecureConnectMiniWindow();
                     }
                 };
+                _trayManager.OnToggleHotspotRequested += () =>
+                {
+                    if (DataContext is ViewModels.MainViewModel vm)
+                    {
+                        vm.ToggleHotspotCommand.Execute(null);
+                    }
+                };
                 _trayManager.OnExitRequested += ShutdownApp;
+
+                if (DataContext is ViewModels.MainViewModel loadedVm)
+                {
+                    _trayManager.UpdateStatus(loadedVm.Hotspot.IsRunning, loadedVm.Hotspot.ClientCount);
+                    loadedVm.Hotspot.PropertyChanged += (hs, he) =>
+                    {
+                        if (he.PropertyName == nameof(Models.HotspotModel.State) ||
+                            he.PropertyName == nameof(Models.HotspotModel.ClientCount) ||
+                            he.PropertyName == nameof(Models.HotspotModel.IsRunning))
+                        {
+                            Dispatcher.BeginInvoke(() =>
+                                _trayManager?.UpdateStatus(loadedVm.Hotspot.IsRunning, loadedVm.Hotspot.ClientCount));
+                        }
+                    };
+                }
 
                 if (App.IsStartMinimized)
                 {
@@ -97,6 +124,13 @@ namespace WifiAnalyzerHotspot
         {
             base.OnSourceInitialized(e);
             ApplyDarkThemeToTitleBar();
+            try
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero && App.WM_SHOWME != 0)
+                    ChangeWindowMessageFilterEx(hwnd, (uint)App.WM_SHOWME, MSGFLT_ALLOW, IntPtr.Zero);
+            }
+            catch { }
         }
 
         private void ApplyDarkThemeToTitleBar()
@@ -159,6 +193,16 @@ namespace WifiAnalyzerHotspot
                 return;
             }
 
+            if (DataContext is ViewModels.MainViewModel vm && vm.Settings != null && !vm.Settings.MinimizeToTrayOnClose)
+            {
+                _isExplicitExit = true;
+                _trayManager?.Dispose();
+                _trayManager = null;
+                e.Cancel = false;
+                Application.Current.Shutdown();
+                return;
+            }
+
             e.Cancel = true;
             MinimizeToTray();
         }
@@ -210,6 +254,12 @@ namespace WifiAnalyzerHotspot
 
         protected override void OnClosed(EventArgs e)
         {
+            try
+            {
+                _hwndSource?.RemoveHook(WndProc);
+                _hwndSource = null;
+            }
+            catch { }
             if (DataContext is IDisposable disposable)
             {
                 disposable.Dispose();
