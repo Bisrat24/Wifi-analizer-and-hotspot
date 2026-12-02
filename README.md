@@ -1,6 +1,15 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.9.0)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.9.1)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with non-disruptive full-power radio output, persistent native saved profiles (<1s reconnect), radio state & adapter controls, master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.9.1: Sleep / Wake Wi-Fi Stabilization
+
+- **Post-Sleep & Modern Standby Protection (`ConnectionStabilizerService`, `NativeWlanService`, `MainViewModel`):**
+  - Added `PowerModeChanged` (`Suspend`/`Resume`) and sleep time-jump detection holding a **25-second post-wake grace window** across Active Reconnect, Keep-Alive, Smart Auto-Roaming, MicroPulse, and Hotspot Watchdog so adapters are never disabled/enabled mid-wake.
+  - Filtered placeholder `TargetSsid` values (`"Not Connected"`, `"Disconnected*"`, `"No Wi-Fi Adapter"`), skipped NIC resets when Wi-Fi is radio-off, associating, or manually disconnected (`UserDisconnectedWifi`), and made Wi-Fi `Adapter Reset` attempt soft `WlanConnect` recovery before disabling/re-enabling the NIC.
+  - Fixed `NativeWlanService.TryOpen` handle leaks on `interfaces=0`, added `3s` wake-readiness retry in `ConnectToProfileAsync` / `ConnectWithUserProfileAsync`, and non-disruptively reasserted `powercfg` PSP policy on wake.
 
 ---
 

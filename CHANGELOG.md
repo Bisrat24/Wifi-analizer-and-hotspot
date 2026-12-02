@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.9.1] - 2026-12-02
+
+### Fixed
+- **Post-Sleep / Modern Standby Wi-Fi Connect-Disconnect Loop Prevention (`ConnectionStabilizerService`, `NativeWlanService`, `SecureConnectService`, `MainViewModel`):**
+  - Added `SystemEvents.PowerModeChanged` (`Suspend`/`Resume`) lifecycle handling plus S0ix Modern Standby time-jump detection (`>12s` loop gap) with a **25-second post-wake stabilization grace window** across Connection Stabilizer (Keep-Alive & Active Reconnect), Smart Auto-Roaming, Secure Connect MicroPulse, and Hotspot 24/7 Watchdog so Windows WLAN firmware/DHCP finish waking before any recovery runs.
+  - Sanitized `Stabilizer.TargetSsid` via `ConnectionStabilizerService.IsPlaceholderTarget` (filtering `"Not Connected"`, `"Disconnected*"`, `"No Wi-Fi Adapter"`, `"Africa"`) and respected manual user disconnects (`UserDisconnectedWifi`) plus Wi-Fi Radio OFF / Associating states so Stabilizer no longer fires repeated `netsh interface set interface <Wi-Fi> disabled/enabled` NIC resets after waking.
+  - Updated `Adapter Reset` strategy on Wi-Fi to attempt soft re-association (`ConnectToWifiAsync`) first and only fall back to NIC disable/enable when a real target SSID fails soft recovery.
+  - Fixed `NativeWlanService.TryOpen` handle leaks when `WlanEnumInterfaces` temporarily returns `0` interfaces during wake/reset, added `TryOpenWithWakeRetryAsync` (up to `3s`) and `WlanConnect` `ERROR_NOT_READY`/`ERROR_INVALID_STATE` retry, suppressed benign disconnected `ERROR_INVALID_STATE` (`5023`) query log spam, and added `SecureConnectService.ReassertPowerPolicyOnWake()` to non-disruptively verify `powercfg` after sleep.
+  - Added `SelfCheck` assertions for placeholder target detection and suspend/wake grace state, and bumped version to `v1.9.1`.
+
+---
+
 ## [v1.9.0] - 2026-12-02
 
 ### Fixed

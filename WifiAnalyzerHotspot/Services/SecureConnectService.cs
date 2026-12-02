@@ -109,6 +109,22 @@ Get-NetAdapter | Where-Object {{ $_.InterfaceDescription -match 'Wireless|Wi-Fi|
             ProcessRunner.RunPowerShellAsync(BuildSafePowerCommand(enable: true), 8000).GetAwaiter().GetResult();
         }
 
+        /// <summary>
+        /// Non-disruptively re-checks powercfg PSP settings after Windows wakes from Sleep/Hibernate.
+        /// </summary>
+        internal static void ReassertPowerPolicyOnWake()
+        {
+            lock (_lock)
+            {
+                try
+                {
+                    if (!_appliedPowerPolicy) return;
+                    ApplySafePowerPolicy();
+                }
+                catch { }
+            }
+        }
+
         private static void StartMicroPulse()
         {
             StopMicroPulse();
@@ -125,7 +141,7 @@ Get-NetAdapter | Where-Object {{ $_.InterfaceDescription -match 'Wireless|Wi-Fi|
                 {
                     try
                     {
-                        if (IsWifiConnected())
+                        if (!ConnectionStabilizerService.IsWakeOrSuspendPaused && IsWifiConnected())
                         {
                             // Ultra-lightweight keep-alive pulse keeps the 802.11 radio wake timer active
                             await ping.SendPingAsync("1.1.1.1", 400, buffer, options);

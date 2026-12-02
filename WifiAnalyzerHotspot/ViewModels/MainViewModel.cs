@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WifiAnalyzerHotspot.Models;
 using WifiAnalyzerHotspot.Services;
 
@@ -76,6 +77,7 @@ namespace WifiAnalyzerHotspot.ViewModels
 
         private NetworkAddressChangedEventHandler? _networkAddressChangedHandler;
         private NetworkAvailabilityChangedEventHandler? _networkAvailabilityChangedHandler;
+        private PowerModeChangedEventHandler? _powerModeChangedHandler;
 
         private string _hotspotSsidInput = "Wifi_Hotspot";
         private string _hotspotPasswordInput = string.Empty;
@@ -83,7 +85,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.9.0";
+        public const string AppVersionString = "v1.9.1";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -884,7 +886,13 @@ namespace WifiAnalyzerHotspot.ViewModels
                     Stabilizer.KeepAliveMethod = _settings.KeepAliveMethod;
             }
 
-            if (!string.IsNullOrWhiteSpace(_settings.TargetSsid)) Stabilizer.TargetSsid = _settings.TargetSsid;
+            if (!ConnectionStabilizerService.IsPlaceholderTarget(_settings.TargetSsid))
+                Stabilizer.TargetSsid = _settings.TargetSsid;
+            else
+            {
+                _settings.TargetSsid = string.Empty;
+                Stabilizer.TargetSsid = string.Empty;
+            }
             Stabilizer.FailureThreshold = _settings.FailureThreshold > 0 ? _settings.FailureThreshold : 3;
             if (!string.IsNullOrWhiteSpace(_settings.ReconnectStrategy)) Stabilizer.ReconnectStrategy = _settings.ReconnectStrategy;
             Stabilizer.ReconnectBufferSeconds = _settings.ReconnectBufferSeconds > 0 ? _settings.ReconnectBufferSeconds : 10;
@@ -1667,9 +1675,9 @@ namespace WifiAnalyzerHotspot.ViewModels
                 }
                 else
                 {
-                    if (string.IsNullOrWhiteSpace(Stabilizer.TargetSsid) || Stabilizer.TargetSsid == "Africa")
+                    if (ConnectionStabilizerService.IsPlaceholderTarget(Stabilizer.TargetSsid))
                     {
-                        if (!string.IsNullOrWhiteSpace(ConnectedInterface.Ssid) && !ConnectedInterface.Ssid.StartsWith("Disconnected"))
+                        if (!ConnectionStabilizerService.IsPlaceholderTarget(ConnectedInterface.Ssid))
                         {
                             Stabilizer.TargetSsid = ConnectedInterface.Ssid;
                         }
@@ -1677,7 +1685,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                         {
                             var ifaces = NetworkInterface.GetAllNetworkInterfaces();
                             bool isEth = ifaces.Any(i => i.NetworkInterfaceType == NetworkInterfaceType.Ethernet && i.OperationalStatus == OperationalStatus.Up);
-                            Stabilizer.TargetSsid = isEth ? "Ethernet (Cable Connection)" : (ConnectedInterface.Ssid ?? "Ethernet");
+                            Stabilizer.TargetSsid = isEth ? "Ethernet (Cable Connection)" : string.Empty;
                         }
                     }
                     _stabilizerService.StartActiveReconnect(Stabilizer);
@@ -2069,6 +2077,34 @@ namespace WifiAnalyzerHotspot.ViewModels
             _networkAvailabilityChangedHandler = (s, e) => Application.Current?.Dispatcher.InvokeAsync(OnNetworkChanged);
             NetworkChange.NetworkAddressChanged += _networkAddressChangedHandler;
             NetworkChange.NetworkAvailabilityChanged += _networkAvailabilityChangedHandler;
+
+            _powerModeChangedHandler = (s, e) =>
+            {
+                if (e.Mode == PowerModes.Suspend)
+                {
+                    ConnectionStabilizerService.NotifySystemSuspend();
+                }
+                else if (e.Mode == PowerModes.Resume)
+                {
+                    ConnectionStabilizerService.NotifySystemResume(25);
+                    _weakRoamingSamples = 0;
+                    _resetCooldownSeconds = Math.Max(_resetCooldownSeconds, 15);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(3500).ConfigureAwait(false);
+                        if (_isDisposed) return;
+                        if (SecureConnect.IsMasterEnabled && SecureConnect.IsFullPowerActive)
+                            SecureConnectService.ReassertPowerPolicyOnWake();
+                        Application.Current?.Dispatcher.InvokeAsync(async () =>
+                        {
+                            if (_isDisposed) return;
+                            await PerformScanAsync();
+                            await RefreshSecureConnectProfilesAsync();
+                        });
+                    });
+                }
+            };
+            try { SystemEvents.PowerModeChanged += _powerModeChangedHandler; } catch { }
 
             // Wi-Fi scanner timer: runs every 4 seconds on UI Dispatcher
             _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
@@ -2747,14 +2783,16 @@ namespace WifiAnalyzerHotspot.ViewModels
 
                     if (connInfo.Ssid.StartsWith("Disconnected (Ethernet"))
                     {
-                        if (string.IsNullOrWhiteSpace(Stabilizer.TargetSsid) || Stabilizer.TargetSsid == "Africa")
+                        if (ConnectionStabilizerService.IsPlaceholderTarget(Stabilizer.TargetSsid))
                         {
                             Stabilizer.TargetSsid = "Ethernet (Cable Connection)";
                         }
                     }
-                    else if (!connInfo.Ssid.StartsWith("Disconnected"))
+                    else if (!ConnectionStabilizerService.IsPlaceholderTarget(connInfo.Ssid))
                     {
-                        if (string.IsNullOrWhiteSpace(Stabilizer.TargetSsid) || Stabilizer.TargetSsid == "Africa" || Stabilizer.TargetSsid == "Ethernet (Cable Connection)")
+                        ConnectionStabilizerService.UserDisconnectedWifi = false;
+                        if (ConnectionStabilizerService.IsPlaceholderTarget(Stabilizer.TargetSsid) ||
+                            Stabilizer.TargetSsid == "Ethernet (Cable Connection)")
                         {
                             Stabilizer.TargetSsid = connInfo.Ssid;
                         }
@@ -3999,6 +4037,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 SecureConnect.StatusMessage = "⚠ Physical/hardware Wi-Fi switch is OFF on this device. Flip the hardware Wi-Fi switch/Fn key ON.";
                 return;
             }
+            ConnectionStabilizerService.UserDisconnectedWifi = false;
             SecureConnect.StatusMessage = "Turning Wi-Fi radio ON...";
             var res = await SecureConnectService.SetWifiRadioPowerAsync(true, ResolveSecureConnectWifiAdapter());
             SecureConnect.StatusMessage = res.message;
@@ -4039,6 +4078,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
             else if (net.Authentication.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
             {
+                ConnectionStabilizerService.UserDisconnectedWifi = false;
                 SecureConnect.IsConnecting = true;
                 _isUserActionInProgress = true;
                 ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4047,6 +4087,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     SecureConnect.StatusMessage = $"Connecting to Enterprise network '{net.Ssid}'...";
                     var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", net.Authentication, net.Encryption, ResolveSecureConnectWifiAdapter());
                     SecureConnect.StatusMessage = res.message;
+                    if (res.success) Stabilizer.TargetSsid = net.Ssid;
                 }
                 finally
                 {
@@ -4060,6 +4101,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
             else if (!net.IsSecured)
             {
+                ConnectionStabilizerService.UserDisconnectedWifi = false;
                 SecureConnect.IsConnecting = true;
                 _isUserActionInProgress = true;
                 ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4069,6 +4111,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     SecureConnect.StatusMessage = $"Connecting to {(net.IsOwe ? "Enhanced Open (OWE)" : "open")} network '{net.Ssid}'...";
                     var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", openAuth, "None", ResolveSecureConnectWifiAdapter());
                     SecureConnect.StatusMessage = res.message;
+                    if (res.success) Stabilizer.TargetSsid = net.Ssid;
                 }
                 finally
                 {
@@ -4096,6 +4139,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
 
             (bool success, string message) res;
+            ConnectionStabilizerService.UserDisconnectedWifi = false;
             SecureConnect.IsConnecting = true;
             _isUserActionInProgress = true;
             ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4104,6 +4148,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 SecureConnect.StatusMessage = $"⚡ Fast connecting to saved profile '{profileName}'...";
                 res = await SecureConnectService.ConnectToProfileAsync(profileName, ResolveSecureConnectWifiAdapter());
                 SecureConnect.StatusMessage = res.message;
+                if (res.success) Stabilizer.TargetSsid = profileName;
             }
             finally
             {
@@ -4145,6 +4190,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             if (string.IsNullOrWhiteSpace(ssid)) return;
 
             SecureConnect.IsPasswordPromptOpen = false;
+            ConnectionStabilizerService.UserDisconnectedWifi = false;
             SecureConnect.IsConnecting = true;
             _isUserActionInProgress = true;
             ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4159,6 +4205,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     ResolveSecureConnectWifiAdapter(),
                     isHidden);
                 SecureConnect.StatusMessage = res.message;
+                if (res.success) Stabilizer.TargetSsid = ssid;
             }
             finally
             {
@@ -4197,6 +4244,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             if (!SecureConnect.IsHiddenPasswordRequired) enc = "None";
 
             SecureConnect.IsHiddenJoinOpen = false;
+            ConnectionStabilizerService.UserDisconnectedWifi = false;
             SecureConnect.IsConnecting = true;
             _isUserActionInProgress = true;
             ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4206,6 +4254,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 var res = await SecureConnectService.ConnectWithPasswordAsync(
                     ssid, pass, auth, enc, ResolveSecureConnectWifiAdapter(), isHidden);
                 SecureConnect.StatusMessage = res.message;
+                if (res.success) Stabilizer.TargetSsid = ssid;
             }
             finally
             {
@@ -4222,6 +4271,7 @@ namespace WifiAnalyzerHotspot.ViewModels
 
         private async Task DisconnectNetworkAsync()
         {
+            ConnectionStabilizerService.UserDisconnectedWifi = true;
             SecureConnect.IsConnecting = true;
             _isUserActionInProgress = true;
             ConnectionStabilizerService.BeginSecureConnectHandover();
@@ -4259,6 +4309,12 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             if (!SecureConnect.IsSmartAutoRoamingEnabled) return;
             if (_isUserActionInProgress || SecureConnect.IsConnecting) return;
+            if (ConnectionStabilizerService.IsWakeOrSuspendPaused)
+            {
+                _weakRoamingSamples = 0;
+                SecureConnect.RoamingStatusText = $"Smart Roaming: Stabilizing after system wake ({ConnectionStabilizerService.WakeGraceSecondsRemaining}s)...";
+                return;
+            }
 
             string currentSsid = ConnectedInterface?.Ssid ?? "";
             if (string.IsNullOrWhiteSpace(currentSsid) || currentSsid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase))
@@ -4336,6 +4392,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                 NetworkChange.NetworkAddressChanged -= _networkAddressChangedHandler;
             if (_networkAvailabilityChangedHandler != null)
                 NetworkChange.NetworkAvailabilityChanged -= _networkAvailabilityChangedHandler;
+            if (_powerModeChangedHandler != null)
+            {
+                try { SystemEvents.PowerModeChanged -= _powerModeChangedHandler; } catch { }
+            }
 
             _scanTimer?.Stop();
             _trafficTimer?.Stop();

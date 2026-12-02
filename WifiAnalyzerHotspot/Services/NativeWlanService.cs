@@ -222,28 +222,66 @@ namespace WifiAnalyzerHotspot.Services
             try
             {
                 uint openResult = WlanOpenHandle(2, IntPtr.Zero, out _, out handle);
-                Log($"WlanOpenHandle={Describe(openResult)}");
-                if (openResult != 0 || handle == IntPtr.Zero) return false;
+                if (openResult != 0 || handle == IntPtr.Zero)
+                {
+                    Log($"WlanOpenHandle={Describe(openResult)}");
+                    return false;
+                }
                 IntPtr listPtr = IntPtr.Zero;
                 uint enumResult = WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr);
-                Log($"WlanEnumInterfaces={Describe(enumResult)}");
-                if (enumResult != 0 || listPtr == IntPtr.Zero) return false;
-                var list = Marshal.PtrToStructure<WLAN_INTERFACE_INFO_LIST>(listPtr);
-                Log($"interfaces={list.Count}, structSize={Marshal.SizeOf<WLAN_INTERFACE_INFO>()}");
-                IntPtr item = new IntPtr(listPtr.ToInt64() + 8);
-                int size = Marshal.SizeOf<WLAN_INTERFACE_INFO>();
-                for (int i = 0; i < list.Count; i++)
+                if (enumResult != 0 || listPtr == IntPtr.Zero)
                 {
-                    interfaces.Add(Marshal.PtrToStructure<WLAN_INTERFACE_INFO>(item).InterfaceGuid);
-                    item = new IntPtr(item.ToInt64() + size);
+                    Log($"WlanEnumInterfaces={Describe(enumResult)}");
+                    WlanCloseHandle(handle, IntPtr.Zero);
+                    handle = IntPtr.Zero;
+                    return false;
                 }
-                WlanFreeMemory(listPtr);
-                return interfaces.Count > 0;
+                try
+                {
+                    var list = Marshal.PtrToStructure<WLAN_INTERFACE_INFO_LIST>(listPtr);
+                    if (list.Count == 0) Log("interfaces=0 (adapter waking or disabled)");
+                    IntPtr item = new IntPtr(listPtr.ToInt64() + 8);
+                    int size = Marshal.SizeOf<WLAN_INTERFACE_INFO>();
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        interfaces.Add(Marshal.PtrToStructure<WLAN_INTERFACE_INFO>(item).InterfaceGuid);
+                        item = new IntPtr(item.ToInt64() + size);
+                    }
+                }
+                finally { WlanFreeMemory(listPtr); }
+
+                if (interfaces.Count == 0)
+                {
+                    WlanCloseHandle(handle, IntPtr.Zero);
+                    handle = IntPtr.Zero;
+                    return false;
+                }
+                return true;
             }
             catch (Exception ex)
             {
+                if (handle != IntPtr.Zero)
+                {
+                    try { WlanCloseHandle(handle, IntPtr.Zero); } catch { }
+                    handle = IntPtr.Zero;
+                }
                 Debug.WriteLine($"[NativeWlan] open failed: {ex.Message}");
                 return false;
+            }
+        }
+
+        private static async Task<(bool ok, IntPtr handle, List<Guid> interfaces)> TryOpenWithWakeRetryAsync(int maxWaitMs = 3000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(maxWaitMs);
+            while (true)
+            {
+                if (TryOpen(out var handle, out var interfaces))
+                    return (true, handle, interfaces);
+
+                if (DateTime.UtcNow >= deadline)
+                    return (false, IntPtr.Zero, new List<Guid>());
+
+                await Task.Delay(500).ConfigureAwait(false);
             }
         }
 
@@ -451,8 +489,9 @@ namespace WifiAnalyzerHotspot.Services
             await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (!TryOpen(out var handle, out var interfaces))
-                    return (false, "Native WLAN API is unavailable.");
+                var (ok, handle, interfaces) = await TryOpenWithWakeRetryAsync(3000).ConfigureAwait(false);
+                if (!ok)
+                    return (false, "Wi-Fi adapter is still initializing or disabled.");
 
                 try
                 {
@@ -568,7 +607,8 @@ namespace WifiAnalyzerHotspot.Services
                 IntPtr data = IntPtr.Zero;
                 uint rc = WlanQueryInterface(handle, ref guid, 7 /* current_connection */, IntPtr.Zero,
                     out _, out data, out _);
-                if (rc != 0) Log($"WlanQueryInterface={Describe(rc)}");
+                if (rc != 0 && rc != 5023 /* ERROR_INVALID_STATE when disconnected */)
+                    Log($"WlanQueryInterface={Describe(rc)}");
                 if (rc != 0 || data == IntPtr.Zero)
                     return (false, string.Empty, new Win32Exception((int)rc).Message);
 
@@ -622,8 +662,9 @@ namespace WifiAnalyzerHotspot.Services
             await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (!TryOpen(out var handle, out var interfaces))
-                    return (false, "Native WLAN API is unavailable.");
+                var (ok, handle, interfaces) = await TryOpenWithWakeRetryAsync(3000).ConfigureAwait(false);
+                if (!ok)
+                    return (false, "Wi-Fi adapter is still initializing or disabled.");
 
                 try
                 {
@@ -638,6 +679,11 @@ namespace WifiAnalyzerHotspot.Services
                         Flags = 0
                     };
                     uint error = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
+                    if (error == 21 || error == 5023)
+                    {
+                        await Task.Delay(700).ConfigureAwait(false);
+                        error = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
+                    }
                     Log($"WlanConnect(saved:{profileName})={Describe(error)}");
                     if (error != 0)
                         return (false, new Win32Exception((int)error).Message);
@@ -705,8 +751,9 @@ namespace WifiAnalyzerHotspot.Services
             await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (!TryOpen(out var handle, out var interfaces))
-                    return (false, "Native WLAN API is unavailable.");
+                var (ok, handle, interfaces) = await TryOpenWithWakeRetryAsync(3000).ConfigureAwait(false);
+                if (!ok)
+                    return (false, "Wi-Fi adapter is still initializing or disabled.");
 
                 bool createdNew = false;
                 bool connectedOk = false;

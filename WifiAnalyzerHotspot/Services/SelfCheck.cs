@@ -392,7 +392,20 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.9.0", $"Version string must be v1.9.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.9.1", $"Version string must be v1.9.1 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Sleep/wake grace window & Stabilizer placeholder target guards", () =>
+            {
+                Expect(ConnectionStabilizerService.IsPlaceholderTarget("Not Connected"), "Not Connected must be treated as placeholder");
+                Expect(ConnectionStabilizerService.IsPlaceholderTarget("Disconnected / Wi-Fi Off"), "Disconnected prefix must be treated as placeholder");
+                Expect(ConnectionStabilizerService.IsPlaceholderTarget("Africa"), "Legacy Africa default must be treated as placeholder");
+                Expect(!ConnectionStabilizerService.IsPlaceholderTarget("Office_5G"), "Real SSID must not be treated as placeholder");
+
+                ConnectionStabilizerService.NotifySystemSuspend();
+                Expect(ConnectionStabilizerService.IsWakeOrSuspendPaused, "Suspend state must pause watchdog");
+                ConnectionStabilizerService.NotifySystemResume(25);
+                Expect(ConnectionStabilizerService.IsWakeOrSuspendPaused && ConnectionStabilizerService.WakeGraceSecondsRemaining >= 20, "Resume must hold post-wake grace window");
             }, failures);
 
             Check("Secure Connect non-disruptive power & handover stability", () =>

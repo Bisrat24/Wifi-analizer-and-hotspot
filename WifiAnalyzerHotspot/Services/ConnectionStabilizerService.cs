@@ -10,6 +10,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using Microsoft.Win32;
 using WifiAnalyzerHotspot.Models;
 
 namespace WifiAnalyzerHotspot.Services
@@ -36,6 +37,11 @@ namespace WifiAnalyzerHotspot.Services
         public static int ProbeTimeoutMs { get; set; } = 1500;
         private static int _settingsEpoch;
         private static int _secureConnectHandoverCount;
+        private static volatile bool _isSystemSuspended;
+        private static DateTime _wakeGraceUntilUtc = DateTime.MinValue;
+        private static readonly object _wakeLock = new();
+        public static volatile bool UserDisconnectedWifi;
+
         public static void NotifyNetworkSettingsChanged() => Interlocked.Increment(ref _settingsEpoch);
         public static void BeginSecureConnectHandover() => Interlocked.Increment(ref _secureConnectHandoverCount);
         public static void EndSecureConnectHandover()
@@ -45,8 +51,82 @@ namespace WifiAnalyzerHotspot.Services
         }
         public static bool IsSecureConnectHandoverActive => Volatile.Read(ref _secureConnectHandoverCount) > 0;
 
+        public static void NotifySystemSuspend()
+        {
+            _isSystemSuspended = true;
+        }
+
+        public static void NotifySystemResume(int graceSeconds = 25)
+        {
+            _isSystemSuspended = false;
+            var until = DateTime.UtcNow.AddSeconds(Math.Clamp(graceSeconds, 5, 60));
+            lock (_wakeLock)
+            {
+                if (until > _wakeGraceUntilUtc) _wakeGraceUntilUtc = until;
+            }
+        }
+
+        public static bool IsWakeOrSuspendPaused
+        {
+            get
+            {
+                if (_isSystemSuspended) return true;
+                lock (_wakeLock) { return DateTime.UtcNow < _wakeGraceUntilUtc; }
+            }
+        }
+
+        public static int WakeGraceSecondsRemaining
+        {
+            get
+            {
+                if (_isSystemSuspended) return 25;
+                lock (_wakeLock)
+                {
+                    return Math.Max(0, (int)Math.Ceiling((_wakeGraceUntilUtc - DateTime.UtcNow).TotalSeconds));
+                }
+            }
+        }
+
+        public static bool IsPlaceholderTarget(string? target)
+        {
+            if (string.IsNullOrWhiteSpace(target)) return true;
+            string t = target.Trim();
+            return t.Equals("Africa", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("Not Connected", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("No Wi-Fi Adapter", StringComparison.OrdinalIgnoreCase)
+                || t.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool _powerEventsSubscribed;
+        public ConnectionStabilizerService()
+        {
+            try
+            {
+                SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                _powerEventsSubscribed = true;
+            }
+            catch { }
+        }
+
+        private static void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend)
+            {
+                NotifySystemSuspend();
+            }
+            else if (e.Mode == PowerModes.Resume)
+            {
+                NotifySystemResume(25);
+            }
+        }
+
         public void Dispose()
         {
+            if (_powerEventsSubscribed)
+            {
+                try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
+                _powerEventsSubscribed = false;
+            }
             StopKeepAlive();
             StopActiveReconnect();
         }
@@ -83,9 +163,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     while (!token.IsCancellationRequested)
                     {
-                        if (!HasActiveNetwork())
+                        if (IsWakeOrSuspendPaused || !HasActiveNetwork())
                         {
-                            UI(() => model.KeepAliveStatusText = "● Active – Skipped: no active network adapter");
+                            UI(() => model.KeepAliveStatusText = IsWakeOrSuspendPaused
+                                ? $"● Active – Stabilizing after system wake ({WakeGraceSecondsRemaining}s)"
+                                : "● Active – Skipped: no active network adapter");
                             await Task.Delay(Math.Max(1000, model.KeepAliveIntervalSeconds * 1000), token);
                             continue;
                         }
@@ -316,18 +398,45 @@ namespace WifiAnalyzerHotspot.Services
                     int fails = 0;
                     int checkCycle = 0;
                     DateTime lastReconnectAttempt = DateTime.MinValue;
+                    DateTime lastLoopTickUtc = DateTime.UtcNow;
 
                     while (!token.IsCancellationRequested)
                     {
+                        var nowUtc = DateTime.UtcNow;
+                        if ((nowUtc - lastLoopTickUtc).TotalSeconds > 12)
+                        {
+                            // Detect Modern Standby / S3 sleep jumps even if PowerModeChanged arrives late
+                            NotifySystemResume(25);
+                            fails = 0;
+                        }
+                        lastLoopTickUtc = nowUtc;
+
+                        if (IsWakeOrSuspendPaused)
+                        {
+                            fails = 0;
+                            UI(() => model.ReconnectStatusText = $"Resuming after sleep (stabilizing Wi-Fi & DHCP {WakeGraceSecondsRemaining}s)...");
+                            await Task.Delay(2000, token);
+                            continue;
+                        }
+
                         var (liveAdapter, liveIsEth) = GetActiveLinkAdapterInfo(model.TargetSsid ?? "");
                         if (!string.IsNullOrEmpty(liveAdapter))
                         {
                             adapterName = liveAdapter;
                             isEthernet = liveIsEth;
                         }
-                        targetDisplay = !string.IsNullOrWhiteSpace(model.TargetSsid)
-                            ? model.TargetSsid.Trim()
+                        string cleanTarget = IsPlaceholderTarget(model.TargetSsid) ? string.Empty : model.TargetSsid!.Trim();
+                        targetDisplay = !string.IsNullOrEmpty(cleanTarget)
+                            ? cleanTarget
                             : (isEthernet ? "Ethernet (Cable Connection)" : "Wi-Fi");
+
+                        if (!isEthernet && UserDisconnectedWifi)
+                        {
+                            fails = 0;
+                            UI(() => model.ReconnectStatusText = "Standby – Wi-Fi disconnected by user");
+                            await Task.Delay(2000, token);
+                            continue;
+                        }
 
                         // ── Connectivity probe (dual-target for robustness) ────
                         bool alive = await IsInternetAliveAsync(ping);
@@ -336,6 +445,7 @@ namespace WifiAnalyzerHotspot.Services
                         {
                             if (fails > 0) Log(model, $"Link recovered after {fails} missed check(s).");
                             fails = 0;
+                            if (!isEthernet) UserDisconnectedWifi = false;
 
                             // Periodic quality update every 10 cycles
                             if (++checkCycle % 10 == 0)
@@ -351,6 +461,22 @@ namespace WifiAnalyzerHotspot.Services
                         }
                         else
                         {
+                            if (IsSecureConnectHandoverActive)
+                            {
+                                fails = 0;
+                                UI(() => model.ReconnectStatusText = "Paused – Secure Connect handover in progress");
+                                await Task.Delay(1500, token);
+                                continue;
+                            }
+
+                            if (!isEthernet && string.IsNullOrEmpty(cleanTarget))
+                            {
+                                fails = 0;
+                                UI(() => model.ReconnectStatusText = "Standby – Connect to a Wi-Fi network first");
+                                await Task.Delay(2000, token);
+                                continue;
+                            }
+
                             // Check if we are still within the grace buffer from a previous reconnect attempt
                             int bufferSec = Math.Max(5, model.ReconnectBufferSeconds);
                             double elapsedSinceLast = (DateTime.UtcNow - lastReconnectAttempt).TotalSeconds;
@@ -405,8 +531,9 @@ namespace WifiAnalyzerHotspot.Services
         /// </summary>
         public async Task<bool> ExecuteRecoveryAsync(ConnectionStabilizerModel model, string reason, CancellationToken token = default)
         {
+            bool isManual = reason.Contains("Manual", StringComparison.OrdinalIgnoreCase);
             var (adapterName, isEthernet) = GetActiveLinkAdapterInfo(model.TargetSsid ?? "");
-            string target = string.IsNullOrWhiteSpace(model.TargetSsid) ? "" : model.TargetSsid.Trim();
+            string target = IsPlaceholderTarget(model.TargetSsid) ? "" : model.TargetSsid!.Trim();
             bool isEthLink = isEthernet || target.Contains("Ethernet", StringComparison.OrdinalIgnoreCase);
 
             Log(model, $"[RECOVERY] Executing {model.ReconnectStrategy} on {(isEthLink ? "Ethernet" : "Wi-Fi")} (Trigger: {reason})...");
@@ -415,8 +542,7 @@ namespace WifiAnalyzerHotspot.Services
             if (isEthLink)
             {
                 // Disarm any driver power throttles / 10 Mbps locks before executing recovery
-                bool forceRecheck = reason.Contains("Manual", StringComparison.OrdinalIgnoreCase);
-                await EnsureEthernetFullSpeedAsync(adapterName, model, forceRecheck, token);
+                await EnsureEthernetFullSpeedAsync(adapterName, model, isManual, token);
 
                 // ==================== ETHERNET RECONNECTION ====================
                 if (model.ReconnectStrategy.Contains("Adapter Reset"))
@@ -448,22 +574,61 @@ namespace WifiAnalyzerHotspot.Services
             }
             else
             {
-                if (IsSecureConnectHandoverActive)
+                if (!isManual && (IsSecureConnectHandoverActive || IsWakeOrSuspendPaused || UserDisconnectedWifi))
                 {
-                    Log(model, "[RECOVERY] Skipped Wi-Fi reset/reconnect: Secure Connect handover is currently in progress.");
+                    Log(model, "[RECOVERY] Skipped Wi-Fi reset/reconnect: wake stabilization, manual disconnect, or Secure Connect handover active.");
                     return false;
+                }
+
+                // Check radio / association state before disrupting the adapter
+                var wifiAdapters = NativeWlanService.EnumerateWifiInterfaces();
+                var activeWifi = wifiAdapters.FirstOrDefault(w => w.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase))
+                                 ?? wifiAdapters.FirstOrDefault();
+                if (!isManual && activeWifi != null)
+                {
+                    if (activeWifi.IsSoftwareRadioOff || activeWifi.IsHardwareRadioOff)
+                    {
+                        Log(model, "[RECOVERY] Skipped Wi-Fi reset: Wi-Fi radio is turned OFF.");
+                        return false;
+                    }
+                    if (activeWifi.IsConnecting)
+                    {
+                        Log(model, "[RECOVERY] Deferred Wi-Fi reset: adapter is currently associating/authenticating.");
+                        return false;
+                    }
                 }
 
                 // ==================== WI-FI RECONNECTION ====================
                 if (model.ReconnectStrategy.Contains("Adapter Reset"))
                 {
+                    if (string.IsNullOrWhiteSpace(target) && !isManual)
+                    {
+                        Log(model, "[RECOVERY] Skipped Adapter Reset: no target Wi-Fi SSID configured.");
+                        return false;
+                    }
+
+                    // Try soft re-association FIRST before disabling/enabling the Wi-Fi NIC.
+                    if (!string.IsNullOrWhiteSpace(target))
+                    {
+                        Log(model, $"Attempting soft Wi-Fi reconnect to '{target}' before adapter reset...");
+                        await ConnectToWifiAsync(target, adapterName);
+                        await Task.Delay(3000, token);
+                        var (reconnected, _) = NativeWlanService.GetCurrentConnection(adapterName);
+                        if (reconnected)
+                        {
+                            Log(model, $"[RECOVERY] Soft reconnect succeeded for '{target}'; skipped NIC disable/enable.");
+                            ClearAdapterResetHistory(adapterName);
+                            goto PostRecoveryVerify;
+                        }
+                    }
+
                     if (!string.IsNullOrEmpty(adapterName) && TryReserveAdapterReset(adapterName, model))
                     {
                         Log(model, $"Resetting Wi-Fi adapter '{adapterName}' (disable → enable)...");
                         await RunCmdAsync("netsh", "interface", "set", "interface", adapterName, "disabled");
                         try { await Task.Delay(1200, token); }
                         finally { await RunCmdAsync("netsh", "interface", "set", "interface", adapterName, "enabled"); }
-                        await Task.Delay(2000, token);
+                        await Task.Delay(2500, token);
                     }
                     await ConnectToWifiAsync(target, adapterName);
                 }
@@ -490,6 +655,7 @@ namespace WifiAnalyzerHotspot.Services
                 }
             }
 
+        PostRecoveryVerify:
             // ── Buffer / Grace Period (gives Cisco AnyConnect, VPN, DHCP handshake time to establish) ──
             int bufferSec = Math.Max(5, model.ReconnectBufferSeconds);
             Log(model, $"[BUFFER] Reconnect action executed. Holding {bufferSec}s stabilization buffer for VPN & DHCP...");
