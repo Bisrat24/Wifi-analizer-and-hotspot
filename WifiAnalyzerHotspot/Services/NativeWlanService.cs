@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using WifiAnalyzerHotspot.Models;
 
@@ -41,6 +42,10 @@ namespace WifiAnalyzerHotspot.Services
 
         [DllImport("wlanapi.dll", SetLastError = true)]
         private static extern uint WlanDisconnect(IntPtr handle, ref Guid guid, IntPtr reserved);
+
+        [DllImport("wlanapi.dll", SetLastError = true)]
+        private static extern uint WlanSetInterface(
+            IntPtr handle, ref Guid guid, int opcode, uint dataSize, IntPtr data, IntPtr reserved);
 
         [DllImport("wlanapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern uint WlanSetProfile(
@@ -144,6 +149,41 @@ namespace WifiAnalyzerHotspot.Services
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Profile;
             public DOT11_SSID Ssid;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WLAN_PHY_RADIO_STATE
+        {
+            public uint PhyIndex;
+            public int SoftwareRadioState; // 1 = on, 2 = off
+            public int HardwareRadioState; // 1 = on, 2 = off
+        }
+
+        internal sealed class WifiAdapterInfo
+        {
+            public Guid Guid { get; init; }
+            public string Name { get; init; } = string.Empty;
+            public string Description { get; init; } = string.Empty;
+            public int State { get; init; }
+            public bool IsConnected => State == 1;
+            public bool IsConnecting => State == 5 || State == 6 || State == 7;
+            public bool IsSoftwareRadioOff { get; init; }
+            public bool IsHardwareRadioOff { get; init; }
+            public bool IsAdapterDisabled { get; init; }
+            public string StatusLabel =>
+                IsAdapterDisabled ? "Adapter Disabled" :
+                IsHardwareRadioOff ? "Hardware Radio Off" :
+                IsSoftwareRadioOff ? "Wi-Fi Radio Off" :
+                State switch
+                {
+                    1 => "Connected",
+                    3 => "Disconnecting",
+                    5 or 6 or 7 => "Connecting",
+                    0 => "Not Ready",
+                    _ => "Disconnected"
+                };
+        }
+
+        private static readonly SemaphoreSlim _connectLock = new(1, 1);
 
         private static readonly string LogPath = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -326,15 +366,152 @@ namespace WifiAnalyzerHotspot.Services
             return names;
         }
 
+        private static (bool swOff, bool hwOff, int phyCount) QueryRadioState(IntPtr handle, Guid guid)
+        {
+            IntPtr data = IntPtr.Zero;
+            try
+            {
+                uint rc = WlanQueryInterface(handle, ref guid, 4 /* wlan_intf_opcode_radio_state */, IntPtr.Zero,
+                    out int dataSize, out data, out _);
+                if (rc != 0 || data == IntPtr.Zero || dataSize < 4) return (false, false, 0);
+
+                int count = Math.Clamp(Marshal.ReadInt32(data, 0), 0, 64);
+                if (count == 0 || dataSize < 4 + count * 12) return (false, false, count);
+
+                bool anyOn = false;
+                bool allSwOff = true;
+                bool anyHwOff = false;
+                for (int i = 0; i < count; i++)
+                {
+                    int sw = Marshal.ReadInt32(data, 4 + i * 12 + 4);
+                    int hw = Marshal.ReadInt32(data, 4 + i * 12 + 8);
+                    if (sw == 1 && hw != 2) anyOn = true;
+                    if (sw != 2) allSwOff = false;
+                    if (hw == 2) anyHwOff = true;
+                }
+                return (!anyOn && allSwOff, anyHwOff, count);
+            }
+            catch { return (false, false, 0); }
+            finally
+            {
+                if (data != IntPtr.Zero) WlanFreeMemory(data);
+            }
+        }
+
+        internal static List<WifiAdapterInfo> EnumerateWifiInterfaces()
+        {
+            var result = new List<WifiAdapterInfo>();
+            var nics = Array.Empty<System.Net.NetworkInformation.NetworkInterface>();
+            try { nics = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces(); } catch { }
+
+            if (TryOpen(out var handle, out _))
+            {
+                try
+                {
+                    IntPtr listPtr = IntPtr.Zero;
+                    if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) == 0 && listPtr != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            var list = Marshal.PtrToStructure<WLAN_INTERFACE_INFO_LIST>(listPtr);
+                            IntPtr item = new IntPtr(listPtr.ToInt64() + 8);
+                            int size = Marshal.SizeOf<WLAN_INTERFACE_INFO>();
+                            for (int i = 0; i < list.Count; i++)
+                            {
+                                var info = Marshal.PtrToStructure<WLAN_INTERFACE_INFO>(item);
+                                item = new IntPtr(item.ToInt64() + size);
+
+                                var matchedNic = nics.FirstOrDefault(n =>
+                                    Guid.TryParse(n.Id, out var g) && g == info.InterfaceGuid);
+                                string name = matchedNic?.Name ?? info.Description;
+                                var (swOff, hwOff, _) = QueryRadioState(handle, info.InterfaceGuid);
+                                result.Add(new WifiAdapterInfo
+                                {
+                                    Guid = info.InterfaceGuid,
+                                    Name = name,
+                                    Description = info.Description,
+                                    State = info.State,
+                                    IsSoftwareRadioOff = swOff,
+                                    IsHardwareRadioOff = hwOff,
+                                    IsAdapterDisabled = false
+                                });
+                            }
+                        }
+                        finally { WlanFreeMemory(listPtr); }
+                    }
+                }
+                finally { WlanCloseHandle(handle, IntPtr.Zero); }
+            }
+
+            return result;
+        }
+
+        internal static async Task<(bool success, string message)> SetRadioPowerAsync(bool turnOn, string? adapterName = null)
+        {
+            await _connectLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!TryOpen(out var handle, out var interfaces))
+                    return (false, "Native WLAN API is unavailable.");
+
+                try
+                {
+                    var guid = SelectInterface(interfaces, adapterName, handle);
+                    if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
+
+                    var (_, _, phyCount) = QueryRadioState(handle, guid);
+                    int count = Math.Clamp(phyCount, 1, 16);
+                    bool anySet = false;
+                    uint lastErr = 0;
+
+                    for (uint i = 0; i < count; i++)
+                    {
+                        var state = new WLAN_PHY_RADIO_STATE
+                        {
+                            PhyIndex = i,
+                            SoftwareRadioState = turnOn ? 1 : 2,
+                            HardwareRadioState = 0
+                        };
+                        int sz = Marshal.SizeOf<WLAN_PHY_RADIO_STATE>();
+                        IntPtr ptr = Marshal.AllocHGlobal(sz);
+                        try
+                        {
+                            Marshal.StructureToPtr(state, ptr, false);
+                            uint rc = WlanSetInterface(handle, ref guid, 4 /* wlan_intf_opcode_radio_state */, (uint)sz, ptr, IntPtr.Zero);
+                            if (rc == 0) anySet = true;
+                            else lastErr = rc;
+                        }
+                        finally { Marshal.FreeHGlobal(ptr); }
+                    }
+
+                    if (anySet)
+                    {
+                        await Task.Delay(500).ConfigureAwait(false);
+                        return (true, turnOn ? "✓ Wi-Fi radio turned ON." : "Wi-Fi radio turned OFF.");
+                    }
+                    return (false, $"Could not change Wi-Fi radio state: {Describe(lastErr)}");
+                }
+                finally { WlanCloseHandle(handle, IntPtr.Zero); }
+            }
+            catch (Exception ex) { return (false, $"Radio control failed: {ex.Message}"); }
+            finally { _connectLock.Release(); }
+        }
+
+        private static bool IsWifiNic(System.Net.NetworkInformation.NetworkInterface n) =>
+            n.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211 &&
+            !n.Name.Contains('*');
+
         private static Guid SelectInterface(List<Guid> interfaces, string? adapterName, IntPtr handle)
         {
             if (!string.IsNullOrWhiteSpace(adapterName))
             {
                 try
                 {
+                    // Strictly match Wireless80211 NICs so an Ethernet interface name can never misroute a Wi-Fi operation.
                     var matchingNic = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n =>
-                        n.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase) ||
-                        n.Description.Equals(adapterName, StringComparison.OrdinalIgnoreCase));
+                        IsWifiNic(n) &&
+                        (n.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase) ||
+                         n.Description.Equals(adapterName, StringComparison.OrdinalIgnoreCase)));
                     if (matchingNic != null && Guid.TryParse(matchingNic.Id, out var nicGuid) && interfaces.Contains(nicGuid))
                         return nicGuid;
                 }
@@ -361,6 +538,27 @@ namespace WifiAnalyzerHotspot.Services
                 }
             }
             return interfaces.Count > 0 ? interfaces[0] : Guid.Empty;
+        }
+
+        private static List<string> GetInterfaceProfileNames(IntPtr handle, Guid guid)
+        {
+            var names = new List<string>();
+            IntPtr listPtr = IntPtr.Zero;
+            if (WlanGetProfileList(handle, ref guid, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero) return names;
+            try
+            {
+                var list = Marshal.PtrToStructure<WLAN_PROFILE_INFO_LIST>(listPtr);
+                IntPtr item = new IntPtr(listPtr.ToInt64() + 8);
+                int size = Marshal.SizeOf<WLAN_PROFILE_INFO>();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    string name = Marshal.PtrToStructure<WLAN_PROFILE_INFO>(item).Name;
+                    item = new IntPtr(item.ToInt64() + size);
+                    if (!string.IsNullOrWhiteSpace(name)) names.Add(name);
+                }
+            }
+            finally { WlanFreeMemory(listPtr); }
+            return names;
         }
 
         private static (bool connected, string ssid, string profile) QueryCurrentConnection(IntPtr handle, Guid guid)
@@ -405,191 +603,222 @@ namespace WifiAnalyzerHotspot.Services
             finally { WlanCloseHandle(handle, IntPtr.Zero); }
         }
 
-        internal static async Task<(bool success, string message)> ConnectToProfileAsync(
-            string profileName, string? adapterName = null, int timeoutMs = 6000)
+        private static string? ResolveWifiAdapterName(Guid guid, string? fallbackName)
         {
-            if (string.IsNullOrWhiteSpace(profileName)) return (false, "Invalid profile name.");
-            if (!TryOpen(out var handle, out var interfaces))
-                return (false, "Native WLAN API is unavailable; using netsh fallback.");
-
             try
             {
-                var guid = SelectInterface(interfaces, adapterName, handle);
-                if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
-
-                var parameters = new WLAN_CONNECTION_PARAMETERS
-                {
-                    Mode = 0,
-                    Profile = profileName,
-                    BssType = 1, // infrastructure
-                    Flags = 0
-                };
-                uint error = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
-                if (error != 0)
-                    return (false, new Win32Exception((int)error).Message);
-
-                var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                string lastSsid = string.Empty;
-                while (DateTime.UtcNow < deadline)
-                {
-                    await Task.Delay(400).ConfigureAwait(false);
-                    var (connected, ssid, profile) = QueryCurrentConnection(handle, guid);
-                    lastSsid = ssid;
-                    if (connected && (ssid.Equals(profileName, StringComparison.OrdinalIgnoreCase) ||
-                                      profile.Equals(profileName, StringComparison.OrdinalIgnoreCase)))
-                        return (true, $"Connected to '{profileName}'.");
-                }
-                return (false, string.IsNullOrWhiteSpace(lastSsid)
-                    ? "Connection did not complete."
-                    : $"Connection not confirmed (current network: {lastSsid}).");
+                var nic = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                    .FirstOrDefault(n => IsWifiNic(n) && Guid.TryParse(n.Id, out var g) && g == guid);
+                if (nic != null) return nic.Name;
             }
-            catch (Exception ex)
+            catch { }
+            return null;
+        }
+
+        internal static async Task<(bool success, string message)> ConnectToProfileAsync(
+            string profileName, string? adapterName = null, int timeoutMs = 8000)
+        {
+            if (string.IsNullOrWhiteSpace(profileName)) return (false, "Invalid profile name.");
+            await _connectLock.WaitAsync().ConfigureAwait(false);
+            try
             {
-                return (false, $"Connection failed: {ex.Message}");
+                if (!TryOpen(out var handle, out var interfaces))
+                    return (false, "Native WLAN API is unavailable.");
+
+                try
+                {
+                    var guid = SelectInterface(interfaces, adapterName, handle);
+                    if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
+
+                    var parameters = new WLAN_CONNECTION_PARAMETERS
+                    {
+                        Mode = 0,
+                        Profile = profileName,
+                        BssType = 1, // infrastructure
+                        Flags = 0
+                    };
+                    uint error = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
+                    Log($"WlanConnect(saved:{profileName})={Describe(error)}");
+                    if (error != 0)
+                        return (false, new Win32Exception((int)error).Message);
+
+                    var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                    string lastSsid = string.Empty;
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(300).ConfigureAwait(false);
+                        var (connected, ssid, profile) = QueryCurrentConnection(handle, guid);
+                        lastSsid = ssid;
+                        if (connected && (ssid.Equals(profileName, StringComparison.OrdinalIgnoreCase) ||
+                                          profile.Equals(profileName, StringComparison.OrdinalIgnoreCase)))
+                            return (true, $"Connected to '{profileName}'.");
+                    }
+                    return (false, string.IsNullOrWhiteSpace(lastSsid)
+                        ? "Connection did not complete (verify password or signal)."
+                        : $"Connection not confirmed (current network: {lastSsid}).");
+                }
+                catch (Exception ex)
+                {
+                    return (false, $"Connection failed: {ex.Message}");
+                }
+                finally { WlanCloseHandle(handle, IntPtr.Zero); }
             }
-            finally { WlanCloseHandle(handle, IntPtr.Zero); }
+            finally { _connectLock.Release(); }
         }
 
         internal static async Task<(bool success, string message)> DisconnectAsync(string? adapterName = null)
         {
-            if (!TryOpen(out var handle, out var interfaces)) return (false, "Native WLAN API is unavailable.");
+            await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                var guid = SelectInterface(interfaces, adapterName, handle);
-                if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
-                uint error = WlanDisconnect(handle, ref guid, IntPtr.Zero);
-                if (error != 0) return (false, new Win32Exception((int)error).Message);
-                for (int i = 0; i < 10; i++)
+                if (!TryOpen(out var handle, out var interfaces)) return (false, "Native WLAN API is unavailable.");
+                try
                 {
-                    await Task.Delay(200).ConfigureAwait(false);
-                    var state = QueryCurrentConnection(handle, guid);
-                    if (!state.connected) return (true, "Disconnected.");
+                    var guid = SelectInterface(interfaces, adapterName, handle);
+                    if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
+                    uint error = WlanDisconnect(handle, ref guid, IntPtr.Zero);
+                    if (error != 0) return (false, new Win32Exception((int)error).Message);
+                    for (int i = 0; i < 10; i++)
+                    {
+                        await Task.Delay(200).ConfigureAwait(false);
+                        var state = QueryCurrentConnection(handle, guid);
+                        if (!state.connected) return (true, "Disconnected.");
+                    }
+                    return (true, "Disconnect requested.");
                 }
-                return (true, "Disconnect requested.");
+                catch (Exception ex) { return (false, ex.Message); }
+                finally { WlanCloseHandle(handle, IntPtr.Zero); }
             }
-            catch (Exception ex) { return (false, ex.Message); }
-            finally { WlanCloseHandle(handle, IntPtr.Zero); }
+            finally { _connectLock.Release(); }
         }
 
         /// <summary>
-        /// Connects with a temporary profile XML. Windows does not save this profile.
+        /// Saves/updates a persistent per-user Windows WLAN profile and connects using it.
+        /// Never deletes an active in-use profile; rolls back a newly created profile only if connecting fails.
         /// </summary>
-        internal static async Task<(bool success, string message)> ConnectWithTemporaryProfileAsync(
-            string profileXml, string expectedSsid, string? adapterName = null, int timeoutMs = 8000)
+        internal static async Task<(bool success, string message)> ConnectWithUserProfileAsync(
+            string profileXml, string expectedSsid, string? adapterName = null, int timeoutMs = 10000)
         {
             if (string.IsNullOrWhiteSpace(profileXml) || string.IsNullOrWhiteSpace(expectedSsid))
                 return (false, "Invalid profile or SSID.");
-            if (!TryOpen(out var handle, out var interfaces))
-                return (false, "Native WLAN API is unavailable.");
 
+            await _connectLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                var guid = SelectInterface(interfaces, adapterName, handle);
-                if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
+                if (!TryOpen(out var handle, out var interfaces))
+                    return (false, "Native WLAN API is unavailable.");
 
-                var parameters = new WLAN_CONNECTION_PARAMETERS
+                bool createdNew = false;
+                bool connectedOk = false;
+                var guid = Guid.Empty;
+                try
                 {
-                    Mode = 1, // wlan_connection_mode_temporary_profile
-                    Profile = profileXml,
-                    BssType = 1,
-                    Flags = 0
-                };
-                uint error = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
-                Log($"WlanConnect(temporary)={Describe(error)}");
-                if (error != 0)
-                {
-                    var fallback = await ConnectViaEphemeralProfileAsync(handle, guid, profileXml, expectedSsid, timeoutMs).ConfigureAwait(false);
-                    if (fallback.success) return fallback;
-                    return await ConnectViaNetshProfileAsync(profileXml, expectedSsid, adapterName, timeoutMs).ConfigureAwait(false);
-                }
+                    guid = SelectInterface(interfaces, adapterName, handle);
+                    if (guid == Guid.Empty) return (false, "No Wi-Fi adapter found.");
 
-                var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                string lastSsid = string.Empty;
-                while (DateTime.UtcNow < deadline)
-                {
-                    await Task.Delay(400).ConfigureAwait(false);
-                    var (connected, ssid, _) = QueryCurrentConnection(handle, guid);
-                    lastSsid = ssid;
-                    if (connected && ssid.Equals(expectedSsid, StringComparison.OrdinalIgnoreCase))
-                        return (true, $"Connected to '{expectedSsid}'.");
+                    bool existedBefore = GetInterfaceProfileNames(handle, guid)
+                        .Any(p => p.Equals(expectedSsid, StringComparison.OrdinalIgnoreCase));
+
+                    uint setResult = WlanSetProfile(handle, ref guid, 2 /* WLAN_PROFILE_USER */, profileXml,
+                        IntPtr.Zero, true, IntPtr.Zero, out uint reason);
+                    Log($"WlanSetProfile(user)={Describe(setResult)}, reason={reason} ({DescribeReason(reason)})");
+
+                    if (setResult != 0)
+                    {
+                        string? wifiName = ResolveWifiAdapterName(guid, adapterName);
+                        return await ConnectViaNetshProfileAsync(profileXml, expectedSsid, wifiName, timeoutMs, keepOnSuccess: true).ConfigureAwait(false);
+                    }
+
+                    createdNew = !existedBefore;
+
+                    var parameters = new WLAN_CONNECTION_PARAMETERS
+                    {
+                        Mode = 0, // wlan_connection_mode_profile
+                        Profile = expectedSsid,
+                        BssType = 1,
+                        Flags = 0
+                    };
+                    uint connectResult = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
+                    Log($"WlanConnect(userProfile)={Describe(connectResult)}");
+                    if (connectResult != 0)
+                        return (false, $"WlanConnect failed: {Describe(connectResult)}");
+
+                    var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                    string lastSsid = string.Empty;
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(300).ConfigureAwait(false);
+                        var (connected, ssid, profile) = QueryCurrentConnection(handle, guid);
+                        lastSsid = ssid;
+                        if (connected && (ssid.Equals(expectedSsid, StringComparison.OrdinalIgnoreCase) ||
+                                          profile.Equals(expectedSsid, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            connectedOk = true;
+                            return (true, $"Connected to '{expectedSsid}'.");
+                        }
+                    }
+
+                    return (false, string.IsNullOrWhiteSpace(lastSsid)
+                        ? "Authentication failed or timed out — check network security key."
+                        : $"Connection not confirmed (current network: {lastSsid}).");
                 }
-                return (false, string.IsNullOrWhiteSpace(lastSsid)
-                    ? "Connection did not complete."
-                    : $"Connection not confirmed (current network: {lastSsid}).");
+                catch (Exception ex) { return (false, $"Connection failed: {ex.Message}"); }
+                finally
+                {
+                    if (!connectedOk && createdNew && guid != Guid.Empty)
+                    {
+                        uint deleteResult = WlanDeleteProfile(handle, ref guid, expectedSsid, IntPtr.Zero);
+                        Log($"WlanDeleteProfile(rollback)={Describe(deleteResult)}");
+                    }
+                    WlanCloseHandle(handle, IntPtr.Zero);
+                }
             }
-            catch (Exception ex) { return (false, $"Connection failed: {ex.Message}"); }
-            finally { WlanCloseHandle(handle, IntPtr.Zero); }
+            finally { _connectLock.Release(); }
         }
 
-        /// <summary>
-        /// Fallback: create a per-user Windows profile, connect, then delete it. No profile remains saved.
-        /// </summary>
-        private static async Task<(bool success, string message)> ConnectViaEphemeralProfileAsync(
-            IntPtr handle, Guid guid, string profileXml, string profileName, int timeoutMs)
+        internal static Task<bool> DeleteProfileAsync(string profileName, string? adapterName = null)
         {
-            bool created = false;
-            try
+            if (string.IsNullOrWhiteSpace(profileName)) return Task.FromResult(false);
+            return Task.Run(async () =>
             {
-                uint setResult = WlanSetProfile(handle, ref guid, 2 /* WLAN_PROFILE_USER */, profileXml,
-                    IntPtr.Zero, true, IntPtr.Zero, out uint reason);
-                Log($"WlanSetProfile(user)={Describe(setResult)}, reason={reason} ({DescribeReason(reason)})");
-                if (setResult != 0)
-                    return (false, $"Profile rejected: {Describe(setResult)} ({DescribeReason(reason)}).");
-
-                created = true;
-
-                var parameters = new WLAN_CONNECTION_PARAMETERS
+                await _connectLock.WaitAsync().ConfigureAwait(false);
+                try
                 {
-                    Mode = 0,
-                    Profile = profileName,
-                    BssType = 1,
-                    Flags = 0
-                };
-                uint connectResult = WlanConnect(handle, ref guid, ref parameters, IntPtr.Zero);
-                Log($"WlanConnect(profile)={Describe(connectResult)}");
-                if (connectResult != 0)
-                    return (false, $"WlanConnect failed: {Describe(connectResult)}");
-
-                var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                string lastSsid = string.Empty;
-                while (DateTime.UtcNow < deadline)
-                {
-                    await Task.Delay(400).ConfigureAwait(false);
-                    var (connected, ssid, _) = QueryCurrentConnection(handle, guid);
-                    lastSsid = ssid;
-                    if (connected && ssid.Equals(profileName, StringComparison.OrdinalIgnoreCase))
-                        return (true, $"Connected to '{profileName}'.");
+                    if (!TryOpen(out var handle, out var interfaces)) return false;
+                    try
+                    {
+                        bool anyDeleted = false;
+                        foreach (var guid in interfaces)
+                        {
+                            var ifaceGuid = guid;
+                            uint rc = WlanDeleteProfile(handle, ref ifaceGuid, profileName, IntPtr.Zero);
+                            if (rc == 0) anyDeleted = true;
+                        }
+                        return anyDeleted;
+                    }
+                    finally { WlanCloseHandle(handle, IntPtr.Zero); }
                 }
-                return (false, string.IsNullOrWhiteSpace(lastSsid)
-                    ? "Connection did not complete."
-                    : $"Connection not confirmed (current network: {lastSsid}).");
-            }
-            finally
-            {
-                if (created)
-                {
-                    uint deleteResult = WlanDeleteProfile(handle, ref guid, profileName, IntPtr.Zero);
-                    Log($"WlanDeleteProfile={Describe(deleteResult)}");
-                }
-            }
+                finally { _connectLock.Release(); }
+            });
         }
 
         private static async Task<(bool success, string message)> ConnectViaNetshProfileAsync(
-            string profileXml, string profileName, string? adapterName, int timeoutMs)
+            string profileXml, string profileName, string? wifiAdapterName, int timeoutMs, bool keepOnSuccess)
         {
             string tempPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"sc_profile_{Guid.NewGuid():N}.xml");
+            bool connectedOk = false;
             try
             {
                 System.IO.File.WriteAllText(tempPath, profileXml);
-                var addArgs = new List<string> { "wlan", "add", "profile", $"filename={tempPath}" };
-                if (!string.IsNullOrWhiteSpace(adapterName)) addArgs.Add($"interface={adapterName}");
+                var addArgs = new List<string> { "wlan", "add", "profile", $"filename={tempPath}", "user=current" };
+                if (!string.IsNullOrWhiteSpace(wifiAdapterName)) addArgs.Add($"interface={wifiAdapterName}");
                 var add = await ProcessRunner.RunAsync("netsh.exe", addArgs, timeoutMs: 8000).ConfigureAwait(false);
                 Log($"netsh add profile={add.ExitCode} {add.Error}");
                 if (!add.Completed || add.ExitCode != 0)
                     return (false, $"netsh add profile failed: {add.Error}");
 
                 var connectArgs = new List<string> { "wlan", "connect", $"name={profileName}" };
-                if (!string.IsNullOrWhiteSpace(adapterName)) connectArgs.Add($"interface={adapterName}");
+                if (!string.IsNullOrWhiteSpace(wifiAdapterName)) connectArgs.Add($"interface={wifiAdapterName}");
                 var connect = await ProcessRunner.RunAsync("netsh.exe", connectArgs, timeoutMs: 8000).ConfigureAwait(false);
                 Log($"netsh connect={connect.ExitCode} {connect.Error}");
                 if (!connect.Completed || connect.ExitCode != 0)
@@ -598,21 +827,27 @@ namespace WifiAnalyzerHotspot.Services
                 var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
                 while (DateTime.UtcNow < deadline)
                 {
-                    await Task.Delay(400).ConfigureAwait(false);
-                    var (connected, ssid) = GetCurrentConnection(adapterName);
+                    await Task.Delay(300).ConfigureAwait(false);
+                    var (connected, ssid) = GetCurrentConnection(wifiAdapterName);
                     if (connected && ssid.Equals(profileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        connectedOk = true;
                         return (true, $"Connected to '{profileName}'.");
+                    }
                 }
-                return (false, "Connection did not complete after netsh fallback.");
+                return (false, "Authentication failed or timed out after netsh fallback.");
             }
             catch (Exception ex) { return (false, ex.Message); }
             finally
             {
                 try
                 {
-                    var deleteArgs = new List<string> { "wlan", "delete", "profile", $"name={profileName}" };
-                    if (!string.IsNullOrWhiteSpace(adapterName)) deleteArgs.Add($"interface={adapterName}");
-                    await ProcessRunner.RunAsync("netsh.exe", deleteArgs, timeoutMs: 5000).ConfigureAwait(false);
+                    if (!keepOnSuccess || !connectedOk)
+                    {
+                        var deleteArgs = new List<string> { "wlan", "delete", "profile", $"name={profileName}" };
+                        if (!string.IsNullOrWhiteSpace(wifiAdapterName)) deleteArgs.Add($"interface={wifiAdapterName}");
+                        await ProcessRunner.RunAsync("netsh.exe", deleteArgs, timeoutMs: 5000).ConfigureAwait(false);
+                    }
                     if (System.IO.File.Exists(tempPath)) System.IO.File.Delete(tempPath);
                 }
                 catch { }

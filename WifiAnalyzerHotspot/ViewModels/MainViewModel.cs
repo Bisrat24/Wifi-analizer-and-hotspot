@@ -83,7 +83,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.8.1";
+        public const string AppVersionString = "v1.9.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -711,6 +711,12 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ICommand CloseHotspotQrCodeCommand { get; }
         public ICommand ToggleSavedProfilePasswordCommand { get; }
         public ICommand CopySavedProfilePasswordCommand { get; }
+        public ICommand EnableWifiRadioCommand { get; }
+        public ICommand OpenHiddenJoinCommand { get; }
+        public ICommand CancelHiddenJoinCommand { get; }
+        public ICommand SubmitHiddenJoinCommand { get; }
+        public ICommand EditSavedProfilePasswordCommand { get; }
+        public ICommand OpenCaptivePortalCommand { get; }
 
         public MainViewModel()
         {
@@ -744,6 +750,8 @@ namespace WifiAnalyzerHotspot.ViewModels
             SecureConnect.SetRoamingThreshold(_settings.AutoRoamingSignalThreshold);
             SecureConnect.SetRoamingHysteresisDelta(_settings.AutoRoamingHysteresisDelta);
             SecureConnect.IsTopmost = _settings.IsTopmostMiniWindow;
+            SecureConnect.SelectedAdapter = _settings.SelectedSecureConnectAdapter;
+            SecureConnect.PreferHighBand = _settings.PreferHighBandInSecureConnect;
 
             SecureConnect.PropertyChanged += (s, e) =>
             {
@@ -766,6 +774,17 @@ namespace WifiAnalyzerHotspot.ViewModels
                 {
                     _settings.AutoRoamingHysteresisDelta = SecureConnect.RoamingHysteresisDelta;
                     _settingsService.SaveSettings(_settings);
+                }
+                else if (e.PropertyName == nameof(SecureConnect.SelectedAdapter))
+                {
+                    _settings.SelectedSecureConnectAdapter = SecureConnect.SelectedAdapter;
+                    _settingsService.SaveSettings(_settings);
+                }
+                else if (e.PropertyName == nameof(SecureConnect.PreferHighBand))
+                {
+                    _settings.PreferHighBandInSecureConnect = SecureConnect.PreferHighBand;
+                    _settingsService.SaveSettings(_settings);
+                    FilterSecureConnectNetworks();
                 }
             };
             Hotspot.IsGamingTuningEnabled = _settings.EnableTcpGamingTuning;
@@ -1197,8 +1216,40 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             if (SecureConnect.IsMasterEnabled && SecureConnect.IsFullPowerActive)
             {
-                _ = Task.Run(() => SecureConnectService.SetFullPowerMode(true));
+                _ = Task.Run(async () =>
+                {
+                    try { await App.StartupRestoreTask; } catch { }
+                    SecureConnectService.SetFullPowerMode(true);
+                });
             }
+
+            Stabilizer.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(Stabilizer.IsCaptivePortalDetected) ||
+                    e.PropertyName == nameof(Stabilizer.CaptivePortalRedirectUrl))
+                {
+                    Dispatch(() =>
+                    {
+                        SecureConnect.IsCaptivePortalDetected = Stabilizer.IsCaptivePortalDetected;
+                        SecureConnect.CaptivePortalRedirectUrl = !string.IsNullOrWhiteSpace(Stabilizer.CaptivePortalRedirectUrl)
+                            ? Stabilizer.CaptivePortalRedirectUrl
+                            : _settings.CaptivePortalUrl;
+                    });
+                }
+            };
+
+            Hotspot.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(Hotspot.IsRunning) || e.PropertyName == nameof(Hotspot.State))
+                {
+                    Dispatch(() =>
+                    {
+                        SecureConnect.HotspotActiveNotice = Hotspot.IsRunning
+                            ? "Hotspot is active: switching Wi-Fi networks will briefly interrupt connected hotspot clients."
+                            : string.Empty;
+                    });
+                }
+            };
 
             ApplyHotspotPriorityCommand = new RelayCommand(() =>
             {
@@ -1951,6 +2002,40 @@ namespace WifiAnalyzerHotspot.ViewModels
                 }
             });
 
+            EnableWifiRadioCommand = new RelayCommand(async () => await EnableWifiRadioAsync());
+            OpenHiddenJoinCommand = new RelayCommand(() =>
+            {
+                SecureConnect.HiddenSsidInput = "";
+                SecureConnect.HiddenPasswordInput = "";
+                SecureConnect.HiddenIsNonBroadcast = true;
+                SecureConnect.IsHiddenJoinOpen = !SecureConnect.IsHiddenJoinOpen;
+            });
+            CancelHiddenJoinCommand = new RelayCommand(() =>
+            {
+                SecureConnect.IsHiddenJoinOpen = false;
+                SecureConnect.HiddenPasswordInput = "";
+            });
+            SubmitHiddenJoinCommand = new RelayCommand(async () => await SubmitHiddenJoinAsync());
+            EditSavedProfilePasswordCommand = new RelayCommand<SavedWifiProfile>(prof =>
+            {
+                if (prof == null) return;
+                OpenPasswordPromptForSsid(prof.Name, prof.Authentication, "AES", isEditingExisting: true);
+            });
+            OpenCaptivePortalCommand = new RelayCommand(() =>
+            {
+                string url = !string.IsNullOrWhiteSpace(SecureConnect.CaptivePortalRedirectUrl)
+                    ? SecureConnect.CaptivePortalRedirectUrl
+                    : (!string.IsNullOrWhiteSpace(_settings?.CaptivePortalUrl) ? _settings.CaptivePortalUrl : "http://www.msftconnecttest.com/connecttest.txt");
+                try
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    SecureConnect.StatusMessage = $"Could not open portal: {ex.Message}";
+                }
+            });
+
             // Windows Startup Automation: Auto-start Hotspot / Stabilizer if configured
             if (_settings.AutoStartHotspotOnLaunch)
             {
@@ -2595,6 +2680,8 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
         }
 
+        private DateTime _lastSecureConnectHwScanUtc = DateTime.MinValue;
+
         public async Task PerformScanAsync()
         {
             if (IsScanning) return;
@@ -2604,7 +2691,19 @@ namespace WifiAnalyzerHotspot.ViewModels
             try
             {
                 var connInfo = await Task.Run(() => _scannerService.GetConnectedInterfaceInfo());
-                var scanResults = await _scannerService.ScanNetworksAsync(connInfo, _settings?.ScanCadenceSeconds ?? 4);
+                bool isSecureConnectFocused = (CurrentTab == "SecureConnect" || _miniWindow != null) && CurrentTab != "Analyzer";
+                bool isWifiUp = !string.IsNullOrWhiteSpace(connInfo.Ssid) && !connInfo.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase);
+                bool triggerHwScan = true;
+                if (isSecureConnectFocused && isWifiUp)
+                {
+                    if ((DateTime.UtcNow - _lastSecureConnectHwScanUtc).TotalSeconds < 12)
+                    {
+                        triggerHwScan = false;
+                    }
+                }
+                if (triggerHwScan) _lastSecureConnectHwScanUtc = DateTime.UtcNow;
+
+                var scanResults = await _scannerService.ScanNetworksAsync(connInfo, _settings?.ScanCadenceSeconds ?? 4, triggerHwScan);
                 var ratings24 = await Task.Run(() => _analysisService.Analyze24GChannels(scanResults));
                 var ratings5 = await Task.Run(() => _analysisService.Analyze5GChannels(scanResults));
                 var ratings6 = await Task.Run(() => _analysisService.Analyze6GChannels(scanResults));
@@ -2666,6 +2765,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                 MergeNetworks(scanResults);
                 ApplyFilter();
                 UpdateSecureConnectStatus(connInfo, scanResults);
+                SyncSavedProfilesLiveState(connInfo, scanResults);
                 if (SecureConnect.IsAutoRefreshEnabled)
                 {
                     SyncSecureConnectAvailableNetworks(scanResults);
@@ -3551,6 +3651,83 @@ namespace WifiAnalyzerHotspot.ViewModels
             _ = RefreshSecureConnectNetworksAsync(forceNative: true);
         }
 
+        private string? ResolveSecureConnectWifiAdapter()
+        {
+            if (!string.IsNullOrWhiteSpace(SecureConnect.SelectedAdapter) &&
+                SecureConnect.WifiAdapters.Any(a => a.Equals(SecureConnect.SelectedAdapter, StringComparison.OrdinalIgnoreCase)))
+            {
+                return SecureConnect.SelectedAdapter;
+            }
+            if (!string.IsNullOrWhiteSpace(SecureConnect.AdapterName) &&
+                SecureConnect.WifiAdapters.Any(a => a.Equals(SecureConnect.AdapterName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return SecureConnect.AdapterName;
+            }
+            return SecureConnect.WifiAdapters.FirstOrDefault();
+        }
+
+        internal static void ReconcileSavedProfilesLiveState(
+            ObservableCollection<SavedWifiProfile> savedProfiles,
+            ConnectedInterfaceInfo? connInfo,
+            IReadOnlyList<WifiNetwork> scanResults)
+        {
+            if (savedProfiles == null || savedProfiles.Count == 0) return;
+
+            string activeSsid = connInfo != null &&
+                                !string.IsNullOrWhiteSpace(connInfo.Ssid) &&
+                                !connInfo.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase) &&
+                                !connInfo.Ssid.Equals("No Wi-Fi Adapter", StringComparison.OrdinalIgnoreCase)
+                ? connInfo.Ssid
+                : string.Empty;
+
+            var bySsid = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (scanResults != null)
+            {
+                foreach (var net in scanResults)
+                {
+                    if (string.IsNullOrWhiteSpace(net.Ssid)) continue;
+                    string key = net.Ssid.Trim();
+                    if (!bySsid.TryGetValue(key, out int prev) || net.SignalPercent > prev)
+                        bySsid[key] = net.SignalPercent;
+                }
+            }
+
+            foreach (var p in savedProfiles)
+            {
+                if (!string.IsNullOrEmpty(activeSsid) && activeSsid.Equals(p.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    p.IsConnected = true;
+                    p.IsAvailable = true;
+                    p.SignalPercent = connInfo!.Signal > 0
+                        ? connInfo.Signal
+                        : (bySsid.TryGetValue(p.Name, out int sig) ? sig : p.SignalPercent);
+                }
+                else
+                {
+                    p.IsConnected = false;
+                    if (bySsid.TryGetValue(p.Name, out int sig))
+                    {
+                        p.IsAvailable = true;
+                        p.SignalPercent = sig;
+                    }
+                    else
+                    {
+                        p.IsAvailable = false;
+                        p.SignalPercent = 0;
+                    }
+                }
+            }
+        }
+
+        private void SyncSavedProfilesLiveState(ConnectedInterfaceInfo? connInfo, List<WifiNetwork> scanResults)
+        {
+            try
+            {
+                Dispatch(() => ReconcileSavedProfilesLiveState(SecureConnect.SavedProfiles, connInfo, scanResults));
+            }
+            catch { }
+        }
+
         public async Task RefreshSecureConnectProfilesAsync()
         {
             try
@@ -3561,24 +3738,9 @@ namespace WifiAnalyzerHotspot.ViewModels
                     SecureConnect.SavedProfiles.Clear();
                     foreach (var p in profiles)
                     {
-                        if (!string.IsNullOrEmpty(ConnectedInterface?.Ssid) &&
-                            ConnectedInterface.Ssid.Equals(p.Name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            p.IsConnected = true;
-                            p.SignalPercent = ConnectedInterface.Signal;
-                            p.IsAvailable = true;
-                        }
-                        else
-                        {
-                            var matchingNet = Networks.FirstOrDefault(n => n.Ssid.Equals(p.Name, StringComparison.OrdinalIgnoreCase));
-                            if (matchingNet != null)
-                            {
-                                p.IsAvailable = true;
-                                p.SignalPercent = matchingNet.SignalPercent;
-                            }
-                        }
                         SecureConnect.SavedProfiles.Add(p);
                     }
+                    ReconcileSavedProfilesLiveState(SecureConnect.SavedProfiles, ConnectedInterface, Networks);
                 });
             }
             catch { }
@@ -3588,21 +3750,51 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             try
             {
+                var wifiAdapters = SecureConnectService.GetWifiAdapters();
                 Dispatch(() =>
                 {
+                    var names = wifiAdapters.Select(w => w.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (!SecureConnect.WifiAdapters.SequenceEqual(names))
+                    {
+                        SecureConnect.WifiAdapters.Clear();
+                        foreach (var n in names) SecureConnect.WifiAdapters.Add(n);
+                    }
+
+                    if (string.IsNullOrWhiteSpace(SecureConnect.SelectedAdapter) ||
+                        !names.Any(n => n.Equals(SecureConnect.SelectedAdapter, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (names.Count > 0) SecureConnect.SelectedAdapter = names[0];
+                    }
+
+                    var selectedInfo = wifiAdapters.FirstOrDefault(w => w.Name.Equals(SecureConnect.SelectedAdapter, StringComparison.OrdinalIgnoreCase))
+                                       ?? wifiAdapters.FirstOrDefault();
+
                     bool isConnected = connInfo != null &&
                                        !string.IsNullOrWhiteSpace(connInfo.Ssid) &&
-                                       !connInfo.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase);
+                                       !connInfo.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase) &&
+                                       !connInfo.Ssid.Equals("No Wi-Fi Adapter", StringComparison.OrdinalIgnoreCase);
 
                     SecureConnect.ConnectionState = isConnected ? "Connected" : "Disconnected";
                     SecureConnect.ConnectedSsid = isConnected ? connInfo!.Ssid : "Disconnected";
                     SecureConnect.ConnectedBssid = connInfo?.Bssid ?? "";
                     SecureConnect.ConnectedSignal = connInfo?.Signal ?? 0;
                     SecureConnect.ConnectedSecurity = connInfo?.Auth ?? "";
-                    SecureConnect.ConnectedIp = connInfo?.Ipv4 ?? "";
-                    SecureConnect.ConnectedLinkSpeed = connInfo != null && connInfo.Channel > 0 ? $"{connInfo.Band} (Ch {connInfo.Channel})" : "";
-                    SecureConnect.AdapterName = connInfo?.InterfaceName ?? "";
-                    // Network list is owned by RefreshSecureConnectNetworksAsync only.
+                    SecureConnect.ConnectedIp = isConnected ? (connInfo?.Ipv4 ?? "") : "";
+                    SecureConnect.ConnectedLinkSpeed = isConnected && connInfo != null && connInfo.Channel > 0 ? $"{connInfo.Band} (Ch {connInfo.Channel})" : "";
+                    SecureConnect.PhyLinkRateText = isConnected && connInfo != null && (connInfo.RxRateMbps > 0 || connInfo.TxRateMbps > 0)
+                        ? $"{Math.Round(Math.Max(connInfo.RxRateMbps, connInfo.TxRateMbps))} Mbps"
+                        : "";
+
+                    SecureConnect.AdapterName = selectedInfo?.Name ?? (names.FirstOrDefault() ?? "No Wi-Fi Adapter");
+                    SecureConnect.IsRadioOff = selectedInfo != null && (selectedInfo.IsSoftwareRadioOff || selectedInfo.IsHardwareRadioOff);
+                    SecureConnect.IsHardwareRadioOff = selectedInfo != null && selectedInfo.IsHardwareRadioOff;
+                    SecureConnect.RadioStateLabel = selectedInfo == null
+                        ? "No Wi-Fi Adapter"
+                        : (isConnected ? "Connected" : selectedInfo.StatusLabel);
+                    SecureConnect.IsCaptivePortalDetected = Stabilizer.IsCaptivePortalDetected;
+                    SecureConnect.HotspotActiveNotice = Hotspot.IsRunning
+                        ? "Hotspot is active: switching Wi-Fi networks will briefly interrupt connected hotspot clients."
+                        : string.Empty;
                 });
             }
             catch { }
@@ -3622,14 +3814,15 @@ namespace WifiAnalyzerHotspot.ViewModels
                     return;
                 }
 
-                var deduped = DedupeNetworksByName(source);
+                var deduped = DedupeNetworksByName(source, SecureConnect.PreferHighBand);
                 var savedNames = new HashSet<string>(SecureConnect.SavedProfiles.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
                 foreach (var net in deduped)
                 {
                     net.IsSaved = savedNames.Contains(net.Ssid);
 
                     // Analyzer channel data is authoritative for band (PHY values alone are ambiguous).
-                    var scanned = Networks.FirstOrDefault(s => s.Ssid.Equals(net.Ssid, StringComparison.OrdinalIgnoreCase) && s.Channel > 0);
+                    var scanned = Networks.FirstOrDefault(s => s.Ssid.Equals(net.Ssid, StringComparison.OrdinalIgnoreCase) && s.Channel > 0 &&
+                        (!SecureConnect.PreferHighBand || s.Channel > 14 || !Networks.Any(x => x.Ssid.Equals(net.Ssid, StringComparison.OrdinalIgnoreCase) && x.Channel > 14 && x.SignalPercent >= 40)));
                     if (scanned != null)
                     {
                         net.Channel = scanned.Channel;
@@ -3639,9 +3832,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                             : (net.FrequencyMHz >= 5925 ? "6 GHz" : (net.Channel > 14 ? "5 GHz" : "2.4 GHz"));
                     }
 
-                    // Native scan results have empty BSSIDs, so mark the connected one by SSID.
+                    // Mark the connected SSID accurately
                     if (ConnectedInterface != null &&
                         !string.IsNullOrWhiteSpace(ConnectedInterface.Ssid) &&
+                        !ConnectedInterface.Ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase) &&
                         net.Ssid.Equals(ConnectedInterface.Ssid, StringComparison.OrdinalIgnoreCase))
                     {
                         net.IsConnected = true;
@@ -3665,18 +3859,19 @@ namespace WifiAnalyzerHotspot.ViewModels
                 SecureConnect.IsScanning = true;
                 if (forceNative)
                 {
+                    _lastSecureConnectHwScanUtc = DateTime.UtcNow;
                     WifiScannerService.TriggerHardwareScan();
                 }
 
                 // Refresh saved profiles first so IsSaved badges match on the scanned network list
                 await RefreshSecureConnectProfilesAsync();
 
-                // The analyzer already scans every 4s; reuse it so the panel populates instantly.
+                // Reuse Analyzer results if populated; otherwise query native WLAN + netsh scan
                 List<WifiNetwork> source = !forceNative && Networks.Count > 0
                     ? Networks.ToList()
-                    : await Task.Run(() => NativeWlanService.GetAvailableNetworks());
+                    : await Task.Run(() => _scannerService.ScanNetworksAsync(ConnectedInterface, _settings?.ScanCadenceSeconds ?? 4, triggerHardwareScan: false));
                 if (source.Count == 0)
-                    source = await Task.Run(() => _scannerService.ScanNetworksAsync());
+                    source = await Task.Run(() => NativeWlanService.GetAvailableNetworks());
 
                 SyncSecureConnectAvailableNetworks(source);
             }
@@ -3690,14 +3885,27 @@ namespace WifiAnalyzerHotspot.ViewModels
             }
         }
 
-        internal static List<WifiNetwork> DedupeNetworksByName(IEnumerable<WifiNetwork> networks)
+        internal static List<WifiNetwork> DedupeNetworksByName(IEnumerable<WifiNetwork> networks, bool preferHighBand = false)
         {
             return networks
                 .Where(n => !string.IsNullOrWhiteSpace(n.Ssid))
                 .GroupBy(n => (n.Ssid == "[Hidden Network]" && !string.IsNullOrWhiteSpace(n.Bssid))
                     ? "hidden:" + n.Bssid
                     : n.Ssid.Trim(), StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.OrderByDescending(n => n.SignalPercent).First())
+                .Select(g =>
+                {
+                    if (preferHighBand)
+                    {
+                        var bestHigh = g.Where(n => n.Channel > 14 || n.Band.Contains("5") || n.Band.Contains("6"))
+                                        .OrderByDescending(n => n.SignalPercent)
+                                        .FirstOrDefault();
+                        var bestOverall = g.OrderByDescending(n => n.SignalPercent).First();
+                        if (bestHigh != null && (bestHigh.SignalPercent >= 45 || bestOverall.SignalPercent - bestHigh.SignalPercent <= 15))
+                            return bestHigh;
+                        return bestOverall;
+                    }
+                    return g.OrderByDescending(n => n.SignalPercent).First();
+                })
                 .ToList();
         }
 
@@ -3769,6 +3977,35 @@ namespace WifiAnalyzerHotspot.ViewModels
             SecureConnect.AutoRefreshStatusText = $"Auto-checking: {SecureConnect.AvailableNetworks.Count} available network(s) active";
         }
 
+        private void OpenPasswordPromptForSsid(string ssid, string auth, string enc, bool isEditingExisting, string? hintStatus = null)
+        {
+            SecureConnect.PasswordPromptSsid = ssid;
+            SecureConnect.PasswordPromptSecurity = auth;
+            SecureConnect.PasswordPromptAuth = string.IsNullOrWhiteSpace(auth) ? "WPA2-Personal" : auth;
+            SecureConnect.PasswordPromptEncryption = string.IsNullOrWhiteSpace(enc) ? "AES" : enc;
+            SecureConnect.PasswordPromptIsHidden = false;
+            SecureConnect.IsPasswordPromptEditingExisting = isEditingExisting;
+            SecureConnect.PasswordPromptInput = "";
+            SecureConnect.IsPasswordPromptOpen = true;
+            SecureConnect.StatusMessage = hintStatus ?? (isEditingExisting
+                ? $"Enter new password for '{ssid}'..."
+                : $"Enter password for '{ssid}'...");
+        }
+
+        private async Task EnableWifiRadioAsync()
+        {
+            if (SecureConnect.IsHardwareRadioOff)
+            {
+                SecureConnect.StatusMessage = "⚠ Physical/hardware Wi-Fi switch is OFF on this device. Flip the hardware Wi-Fi switch/Fn key ON.";
+                return;
+            }
+            SecureConnect.StatusMessage = "Turning Wi-Fi radio ON...";
+            var res = await SecureConnectService.SetWifiRadioPowerAsync(true, ResolveSecureConnectWifiAdapter());
+            SecureConnect.StatusMessage = res.message;
+            await Task.Delay(800);
+            await PerformScanAsync();
+        }
+
         private async Task ConnectToNetworkAsync(WifiNetwork net)
         {
             if (net == null) return;
@@ -3779,49 +4016,119 @@ namespace WifiAnalyzerHotspot.ViewModels
                 return;
             }
 
-            // Only app-owned profiles count as saved; Windows saved networks are left alone.
+            if (SecureConnect.IsRadioOff)
+            {
+                await EnableWifiRadioAsync();
+            }
+
+            if (net.Ssid == "[Hidden Network]")
+            {
+                SecureConnect.HiddenSsidInput = "";
+                SecureConnect.HiddenPasswordInput = "";
+                SecureConnect.HiddenIsNonBroadcast = true;
+                SecureConnect.IsHiddenJoinOpen = true;
+                SecureConnect.StatusMessage = "Enter the hidden network SSID and credentials.";
+                return;
+            }
+
             bool isSaved = SecureConnect.SavedProfiles.Any(p => p.Name.Equals(net.Ssid, StringComparison.OrdinalIgnoreCase));
 
             if (isSaved)
             {
                 await ConnectToSavedProfileAsync(net.Ssid);
             }
+            else if (net.Authentication.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
+            {
+                SecureConnect.IsConnecting = true;
+                _isUserActionInProgress = true;
+                ConnectionStabilizerService.BeginSecureConnectHandover();
+                try
+                {
+                    SecureConnect.StatusMessage = $"Connecting to Enterprise network '{net.Ssid}'...";
+                    var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", net.Authentication, net.Encryption, ResolveSecureConnectWifiAdapter());
+                    SecureConnect.StatusMessage = res.message;
+                }
+                finally
+                {
+                    SecureConnect.IsConnecting = false;
+                    _isUserActionInProgress = false;
+                    ConnectionStabilizerService.EndSecureConnectHandover();
+                }
+                await Task.Delay(1000);
+                await PerformScanAsync();
+                await RefreshSecureConnectProfilesAsync();
+            }
             else if (!net.IsSecured)
             {
                 SecureConnect.IsConnecting = true;
-                string openAuth = net.IsOwe ? "OWE" : "Open";
-                SecureConnect.StatusMessage = $"Connecting to {(net.IsOwe ? "Enhanced Open (OWE)" : "open")} network '{net.Ssid}'...";
-                var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", openAuth, "None", ConnectedInterface?.InterfaceName);
-                SecureConnect.IsConnecting = false;
-                SecureConnect.StatusMessage = res.message;
+                _isUserActionInProgress = true;
+                ConnectionStabilizerService.BeginSecureConnectHandover();
+                try
+                {
+                    string openAuth = net.IsOwe ? "OWE" : "Open";
+                    SecureConnect.StatusMessage = $"Connecting to {(net.IsOwe ? "Enhanced Open (OWE)" : "open")} network '{net.Ssid}'...";
+                    var res = await SecureConnectService.ConnectWithPasswordAsync(net.Ssid, "", openAuth, "None", ResolveSecureConnectWifiAdapter());
+                    SecureConnect.StatusMessage = res.message;
+                }
+                finally
+                {
+                    SecureConnect.IsConnecting = false;
+                    _isUserActionInProgress = false;
+                    ConnectionStabilizerService.EndSecureConnectHandover();
+                }
                 await Task.Delay(1000);
                 await PerformScanAsync();
                 await RefreshSecureConnectProfilesAsync();
             }
             else
             {
-                SecureConnect.PasswordPromptSsid = net.Ssid;
-                SecureConnect.PasswordPromptSecurity = net.SecurityBadge;
-                SecureConnect.PasswordPromptAuth = string.IsNullOrWhiteSpace(net.Authentication) ? "WPA2-Personal" : net.Authentication;
-                SecureConnect.PasswordPromptEncryption = string.IsNullOrWhiteSpace(net.Encryption) ? "AES" : net.Encryption;
-                SecureConnect.PasswordPromptInput = "";
-                SecureConnect.IsPasswordPromptOpen = true;
-                SecureConnect.StatusMessage = $"Enter password for '{net.Ssid}'...";
+                OpenPasswordPromptForSsid(net.Ssid, net.Authentication, net.Encryption, isEditingExisting: false);
             }
         }
 
-        private async Task<bool> ConnectToSavedProfileAsync(string profileName)
+        private async Task<bool> ConnectToSavedProfileAsync(string profileName, bool allowKeyRecoveryPrompt = true)
         {
             if (string.IsNullOrWhiteSpace(profileName)) return false;
 
+            if (SecureConnect.IsRadioOff)
+            {
+                await EnableWifiRadioAsync();
+            }
+
+            (bool success, string message) res;
             SecureConnect.IsConnecting = true;
-            SecureConnect.StatusMessage = $"⚡ Fast connecting to saved profile '{profileName}'...";
+            _isUserActionInProgress = true;
+            ConnectionStabilizerService.BeginSecureConnectHandover();
+            try
+            {
+                SecureConnect.StatusMessage = $"⚡ Fast connecting to saved profile '{profileName}'...";
+                res = await SecureConnectService.ConnectToProfileAsync(profileName, ResolveSecureConnectWifiAdapter());
+                SecureConnect.StatusMessage = res.message;
+            }
+            finally
+            {
+                SecureConnect.IsConnecting = false;
+                _isUserActionInProgress = false;
+                ConnectionStabilizerService.EndSecureConnectHandover();
+            }
 
-            var res = await SecureConnectService.ConnectToProfileAsync(profileName, ConnectedInterface?.InterfaceName);
-            SecureConnect.IsConnecting = false;
-            SecureConnect.StatusMessage = res.message;
+            if (!res.success && allowKeyRecoveryPrompt &&
+                (res.message.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+                 res.message.Contains("Authentication", StringComparison.OrdinalIgnoreCase) ||
+                 res.message.Contains("did not complete", StringComparison.OrdinalIgnoreCase)))
+            {
+                var prof = SecureConnect.SavedProfiles.FirstOrDefault(p => p.Name.Equals(profileName, StringComparison.OrdinalIgnoreCase));
+                string auth = prof?.Authentication ?? "WPA2-Personal";
+                if (!auth.Contains("Open", StringComparison.OrdinalIgnoreCase) &&
+                    !auth.Contains("OWE", StringComparison.OrdinalIgnoreCase) &&
+                    !auth.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
+                {
+                    OpenPasswordPromptForSsid(profileName, auth, "AES", isEditingExisting: true,
+                        hintStatus: $"Connection to '{profileName}' failed — enter updated password if key changed.");
+                }
+            }
 
-            await Task.Delay(1500);
+            await Task.Delay(1200);
             await PerformScanAsync();
             await RefreshSecureConnectProfilesAsync();
             return res.success;
@@ -3833,35 +4140,104 @@ namespace WifiAnalyzerHotspot.ViewModels
             string pass = SecureConnect.PasswordPromptInput;
             string auth = string.IsNullOrWhiteSpace(SecureConnect.PasswordPromptAuth) ? "WPA2-Personal" : SecureConnect.PasswordPromptAuth;
             string enc = string.IsNullOrWhiteSpace(SecureConnect.PasswordPromptEncryption) ? "AES" : SecureConnect.PasswordPromptEncryption;
+            bool isHidden = SecureConnect.PasswordPromptIsHidden;
 
             if (string.IsNullOrWhiteSpace(ssid)) return;
 
             SecureConnect.IsPasswordPromptOpen = false;
             SecureConnect.IsConnecting = true;
-            SecureConnect.StatusMessage = $"Saving profile and connecting to '{ssid}'...";
+            _isUserActionInProgress = true;
+            ConnectionStabilizerService.BeginSecureConnectHandover();
+            try
+            {
+                SecureConnect.StatusMessage = $"Saving profile and connecting to '{ssid}'...";
+                var res = await SecureConnectService.ConnectWithPasswordAsync(
+                    ssid,
+                    pass,
+                    auth,
+                    enc,
+                    ResolveSecureConnectWifiAdapter(),
+                    isHidden);
+                SecureConnect.StatusMessage = res.message;
+            }
+            finally
+            {
+                SecureConnect.IsConnecting = false;
+                _isUserActionInProgress = false;
+                ConnectionStabilizerService.EndSecureConnectHandover();
+                SecureConnect.PasswordPromptInput = "";
+                SecureConnect.IsPasswordPromptEditingExisting = false;
+            }
 
-            var res = await SecureConnectService.ConnectWithPasswordAsync(
-                ssid,
-                pass,
-                auth,
-                enc,
-                ConnectedInterface?.InterfaceName);
+            await Task.Delay(1200);
+            await PerformScanAsync();
+            await RefreshSecureConnectProfilesAsync();
+        }
 
-            SecureConnect.IsConnecting = false;
-            SecureConnect.StatusMessage = res.message;
-            SecureConnect.PasswordPromptInput = "";
+        private async Task SubmitHiddenJoinAsync()
+        {
+            string ssid = SecureConnect.HiddenSsidInput?.Trim() ?? "";
+            string pass = SecureConnect.HiddenPasswordInput ?? "";
+            string auth = SecureConnect.HiddenAuthSelected ?? "WPA2-Personal";
+            string enc = SecureConnect.HiddenEncSelected ?? "AES";
+            bool isHidden = SecureConnect.HiddenIsNonBroadcast;
 
-            await Task.Delay(1500);
+            if (string.IsNullOrWhiteSpace(ssid))
+            {
+                SecureConnect.StatusMessage = "Enter a valid network SSID.";
+                return;
+            }
+
+            if (SecureConnect.IsHiddenPasswordRequired && string.IsNullOrWhiteSpace(pass))
+            {
+                SecureConnect.StatusMessage = $"Security key is required for {auth}.";
+                return;
+            }
+
+            if (!SecureConnect.IsHiddenPasswordRequired) enc = "None";
+
+            SecureConnect.IsHiddenJoinOpen = false;
+            SecureConnect.IsConnecting = true;
+            _isUserActionInProgress = true;
+            ConnectionStabilizerService.BeginSecureConnectHandover();
+            try
+            {
+                SecureConnect.StatusMessage = $"Joining {(isHidden ? "hidden " : "")}network '{ssid}'...";
+                var res = await SecureConnectService.ConnectWithPasswordAsync(
+                    ssid, pass, auth, enc, ResolveSecureConnectWifiAdapter(), isHidden);
+                SecureConnect.StatusMessage = res.message;
+            }
+            finally
+            {
+                SecureConnect.IsConnecting = false;
+                _isUserActionInProgress = false;
+                ConnectionStabilizerService.EndSecureConnectHandover();
+                SecureConnect.HiddenPasswordInput = "";
+            }
+
+            await Task.Delay(1200);
             await PerformScanAsync();
             await RefreshSecureConnectProfilesAsync();
         }
 
         private async Task DisconnectNetworkAsync()
         {
-            SecureConnect.StatusMessage = "Disconnecting Wi-Fi...";
-            bool ok = await SecureConnectService.DisconnectAsync(ConnectedInterface?.InterfaceName);
-            SecureConnect.StatusMessage = ok ? "✓ Disconnected from Wi-Fi." : "Failed to disconnect.";
-            await Task.Delay(1000);
+            SecureConnect.IsConnecting = true;
+            _isUserActionInProgress = true;
+            ConnectionStabilizerService.BeginSecureConnectHandover();
+            try
+            {
+                SecureConnect.StatusMessage = "Disconnecting Wi-Fi...";
+                bool ok = await SecureConnectService.DisconnectAsync(ResolveSecureConnectWifiAdapter());
+                SecureConnect.StatusMessage = ok ? "✓ Disconnected from Wi-Fi." : "Failed to disconnect.";
+            }
+            finally
+            {
+                SecureConnect.IsConnecting = false;
+                _isUserActionInProgress = false;
+                ConnectionStabilizerService.EndSecureConnectHandover();
+            }
+            await Task.Delay(800);
             await PerformScanAsync();
             await RefreshSecureConnectProfilesAsync();
         }
@@ -3870,8 +4246,8 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             if (string.IsNullOrWhiteSpace(profileName)) return;
             SecureConnect.StatusMessage = $"Removing profile '{profileName}'...";
-            bool ok = await SecureConnectService.ForgetProfileAsync(profileName, ConnectedInterface?.InterfaceName);
-            SecureConnect.StatusMessage = ok ? $"✓ Profile '{profileName}' forgotten." : $"Could not remove profile '{profileName}'.";
+            bool ok = await SecureConnectService.ForgetProfileAsync(profileName, ResolveSecureConnectWifiAdapter());
+            SecureConnect.StatusMessage = ok ? $"✓ Profile '{profileName}' forgotten from Secure Connect & Windows." : $"Could not remove profile '{profileName}'.";
             await RefreshSecureConnectProfilesAsync();
             await PerformScanAsync();
         }
@@ -3933,7 +4309,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             string hotspotNote = Hotspot.IsRunning ? " (Active Hotspot may briefly pause during uplink switch)" : "";
             SecureConnect.RoamingStatusText = $"🔄 Smart Roam: Handing over from '{currentSsid}' ({currentSignal}%) to '{target.Name}' ({target.SignalPercent}%)...{hotspotNote}";
 
-            bool ok = await ConnectToSavedProfileAsync(target.Name);
+            bool ok = await ConnectToSavedProfileAsync(target.Name, allowKeyRecoveryPrompt: false);
             _lastRoamingSwitchTime = DateTime.UtcNow;
             if (ok)
             {

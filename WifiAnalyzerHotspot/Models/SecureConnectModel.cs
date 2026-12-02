@@ -28,6 +28,23 @@ namespace WifiAnalyzerHotspot.Models
         private string _passwordPromptInput = "";
         private string _searchFilter = "";
         private bool _isTopmost = false;
+        private string _selectedAdapter = "";
+        private string _radioStateLabel = "Disconnected";
+        private bool _isRadioOff = false;
+        private bool _isHardwareRadioOff = false;
+        private string _phyLinkRateText = "";
+        private bool _preferHighBand = true;
+        private bool _isPasswordPromptEditingExisting = false;
+        private bool _passwordPromptIsHidden = false;
+        private bool _isHiddenJoinOpen = false;
+        private string _hiddenSsidInput = "";
+        private string _hiddenAuthSelected = "WPA2-Personal";
+        private string _hiddenEncSelected = "AES";
+        private string _hiddenPasswordInput = "";
+        private bool _hiddenIsNonBroadcast = true;
+        private bool _isCaptivePortalDetected = false;
+        private string _captivePortalRedirectUrl = "";
+        private string _hotspotActiveNotice = "";
 
         public bool IsMasterEnabled
         {
@@ -334,6 +351,157 @@ namespace WifiAnalyzerHotspot.Models
             get => _roamingStatusText;
             set { _roamingStatusText = value; OnPropertyChanged(); }
         }
+
+        public ObservableCollection<string> WifiAdapters { get; } = new();
+
+        public string SelectedAdapter
+        {
+            get => _selectedAdapter;
+            set { _selectedAdapter = value ?? ""; OnPropertyChanged(); }
+        }
+
+        public string RadioStateLabel
+        {
+            get => _radioStateLabel;
+            set { _radioStateLabel = value ?? "Disconnected"; OnPropertyChanged(); }
+        }
+
+        public bool IsRadioOff
+        {
+            get => _isRadioOff;
+            set { _isRadioOff = value; OnPropertyChanged(); }
+        }
+
+        public bool IsHardwareRadioOff
+        {
+            get => _isHardwareRadioOff;
+            set { _isHardwareRadioOff = value; OnPropertyChanged(); }
+        }
+
+        public string PhyLinkRateText
+        {
+            get => _phyLinkRateText;
+            set
+            {
+                _phyLinkRateText = value ?? "";
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasPhyLinkRate));
+            }
+        }
+
+        public bool HasPhyLinkRate => !string.IsNullOrWhiteSpace(_phyLinkRateText);
+
+        public bool PreferHighBand
+        {
+            get => _preferHighBand;
+            set { _preferHighBand = value; OnPropertyChanged(); }
+        }
+
+        public bool IsPasswordPromptEditingExisting
+        {
+            get => _isPasswordPromptEditingExisting;
+            set
+            {
+                _isPasswordPromptEditingExisting = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PasswordPromptActionLabel));
+            }
+        }
+
+        public bool PasswordPromptIsHidden
+        {
+            get => _passwordPromptIsHidden;
+            set { _passwordPromptIsHidden = value; OnPropertyChanged(); }
+        }
+
+        public string PasswordPromptActionLabel =>
+            _isPasswordPromptEditingExisting ? "Update Key & Connect" : "Connect & Save Profile";
+
+        public bool IsHiddenJoinOpen
+        {
+            get => _isHiddenJoinOpen;
+            set { _isHiddenJoinOpen = value; OnPropertyChanged(); }
+        }
+
+        public string HiddenSsidInput
+        {
+            get => _hiddenSsidInput;
+            set { _hiddenSsidInput = value ?? ""; OnPropertyChanged(); }
+        }
+
+        public ObservableCollection<string> HiddenAuthOptions { get; } = new()
+        {
+            "WPA2-Personal",
+            "WPA3-Personal (SAE)",
+            "WPA-Personal",
+            "Enhanced Open (OWE)",
+            "Open"
+        };
+
+        public string HiddenAuthSelected
+        {
+            get => _hiddenAuthSelected;
+            set
+            {
+                _hiddenAuthSelected = value ?? "WPA2-Personal";
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsHiddenPasswordRequired));
+            }
+        }
+
+        public ObservableCollection<string> HiddenEncOptions { get; } = new()
+        {
+            "AES",
+            "TKIP",
+            "None"
+        };
+
+        public string HiddenEncSelected
+        {
+            get => _hiddenEncSelected;
+            set { _hiddenEncSelected = value ?? "AES"; OnPropertyChanged(); }
+        }
+
+        public string HiddenPasswordInput
+        {
+            get => _hiddenPasswordInput;
+            set { _hiddenPasswordInput = value ?? ""; OnPropertyChanged(); }
+        }
+
+        public bool HiddenIsNonBroadcast
+        {
+            get => _hiddenIsNonBroadcast;
+            set { _hiddenIsNonBroadcast = value; OnPropertyChanged(); }
+        }
+
+        public bool IsHiddenPasswordRequired =>
+            !_hiddenAuthSelected.Contains("Open", StringComparison.OrdinalIgnoreCase) &&
+            !_hiddenAuthSelected.Contains("OWE", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsCaptivePortalDetected
+        {
+            get => _isCaptivePortalDetected;
+            set { _isCaptivePortalDetected = value; OnPropertyChanged(); }
+        }
+
+        public string CaptivePortalRedirectUrl
+        {
+            get => _captivePortalRedirectUrl;
+            set { _captivePortalRedirectUrl = value ?? ""; OnPropertyChanged(); }
+        }
+
+        public string HotspotActiveNotice
+        {
+            get => _hotspotActiveNotice;
+            set
+            {
+                _hotspotActiveNotice = value ?? "";
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasHotspotActiveNotice));
+            }
+        }
+
+        public bool HasHotspotActiveNotice => !string.IsNullOrWhiteSpace(_hotspotActiveNotice);
 
         public ObservableCollection<WifiNetwork> AvailableNetworks { get; } = new();
         public ObservableCollection<SavedWifiProfile> SavedProfiles { get; } = new();

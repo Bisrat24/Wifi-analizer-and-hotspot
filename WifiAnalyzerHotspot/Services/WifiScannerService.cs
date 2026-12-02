@@ -127,11 +127,17 @@ namespace WifiAnalyzerHotspot.Services
         /// <summary>
         /// Scans and returns all visible Wi-Fi networks with complete channel, band, bandwidth, and signal properties.
         /// </summary>
-        public async Task<List<WifiNetwork>> ScanNetworksAsync(ConnectedInterfaceInfo? preFetchedInfo = null, int cadenceSeconds = 4)
+        public async Task<List<WifiNetwork>> ScanNetworksAsync(
+            ConnectedInterfaceInfo? preFetchedInfo = null,
+            int cadenceSeconds = 4,
+            bool triggerHardwareScan = true)
         {
             return await Task.Run(() =>
             {
-                TriggerHardwareScan(cadenceSeconds <= 2 ? 2 : 3);
+                if (triggerHardwareScan)
+                {
+                    TriggerHardwareScan(cadenceSeconds <= 2 ? 2 : 3);
+                }
                 var connectedInfo = preFetchedInfo ?? GetConnectedInterfaceInfo();
                 string output = RunCommand("netsh", "wlan show networks mode=bssid");
                 var networks = ParseNetworks(output, connectedInfo);

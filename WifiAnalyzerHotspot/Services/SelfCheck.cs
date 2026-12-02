@@ -392,7 +392,38 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.8.1", $"Version string must be v1.8.1 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.9.0", $"Version string must be v1.9.0 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Secure Connect non-disruptive power & handover stability", () =>
+            {
+                string powerScript = SecureConnectService.BuildSafePowerCommand(true);
+                Expect(powerScript.Contains("12bbebe6-58d6-4636-95bb-3217ef867c1a 0"), "Must configure 802.11 PSP index 0 via powercfg");
+                Expect(!powerScript.Contains("Set-NetAdapterAdvancedProperty"), "Must never call Set-NetAdapterAdvancedProperty (causes NIC reset loops)");
+
+                var saved = new System.Collections.ObjectModel.ObservableCollection<SavedWifiProfile>
+                {
+                    new SavedWifiProfile { Name = "Home5G", IsAvailable = false, SignalPercent = 0 },
+                    new SavedWifiProfile { Name = "Office", IsAvailable = true, SignalPercent = 99 }
+                };
+                var conn = new ConnectedInterfaceInfo { Ssid = "Home5G", Signal = 78 };
+                var scans = new List<WifiNetwork>
+                {
+                    new WifiNetwork { Ssid = "Home5G", Band = "5 GHz", Channel = 36, SignalPercent = 72 },
+                    new WifiNetwork { Ssid = "Home5G", Band = "2.4 GHz", Channel = 1, SignalPercent = 82 }
+                };
+                ViewModels.MainViewModel.ReconcileSavedProfilesLiveState(saved, conn, scans);
+                Expect(saved[0].IsConnected && saved[0].IsAvailable && saved[0].SignalPercent == 78, "Connected SavedProfile must refresh live state");
+                Expect(!saved[1].IsConnected && !saved[1].IsAvailable && saved[1].SignalPercent == 0, "Out-of-range SavedProfile must clear stale availability");
+
+                var highBand = ViewModels.MainViewModel.DedupeNetworksByName(scans, preferHighBand: true);
+                Expect(highBand.Count == 1 && highBand[0].Channel == 36, "PreferHighBand must prefer 5 GHz within signal margin");
+
+                Expect(!ConnectionStabilizerService.IsSecureConnectHandoverActive, "Handover guard must start inactive");
+                ConnectionStabilizerService.BeginSecureConnectHandover();
+                Expect(ConnectionStabilizerService.IsSecureConnectHandoverActive, "Handover guard must engage");
+                ConnectionStabilizerService.EndSecureConnectHandover();
+                Expect(!ConnectionStabilizerService.IsSecureConnectHandoverActive, "Handover guard must release cleanly");
             }, failures);
 
             Check("5 GHz bonded channel interference & non-DFS SoftAP preference", () =>

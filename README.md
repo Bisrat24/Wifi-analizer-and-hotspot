@@ -1,6 +1,17 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.8.1)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.9.0)
 
-A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with non-disruptive full-power radio output, persistent native saved profiles (<1s reconnect), radio state & adapter controls, master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.9.0: Zero-Reset Secure Connect Stabilization & Full Feature Parity
+
+- **Root-Cause Fixes for Frequent Wi-Fi Enable/Disable Cycling:**
+  - Replaced NDIS-resetting `Set-NetAdapterAdvancedProperty` calls in `SecureConnectService` with non-disruptive `powercfg` 802.11 PSP & conditional `Disable-NetAdapterPowerManagement`, awaited startup restore before applying power policy, and stopped deleting active Windows WLAN profiles mid-connection (`ConnectWithUserProfileAsync`).
+  - Isolated Wi-Fi-only interface selection from Ethernet fallback names, serialized native WLAN operations (`_connectLock`), paused Connection Stabilizer NIC resets during Secure Connect / Smart Roam handovers, throttled active `WlanScan` while connected on Secure Connect, and kept `SavedProfiles` live signal/availability synchronized every scan.
+- **Complete Secure Connect & Mini-Window Capabilities:**
+  - Added live Wi-Fi radio/adapter state detection, a dedicated Wi-Fi Adapter selector, one-click **Turn Wi-Fi ON** radio control, explicit **Anti-PSP Full Power** and **Prefer 5 / 6 GHz** toggles, and real PHY link speeds (`Mbps`).
+  - Added **Join Hidden / Manual SSID**, **Update Password (`✎`)** + wrong-key auto-prompt recovery, clean Enterprise (802.1X) handling, incremental Windows profile sync, inline **Portal Login** shortcut, Hotspot switch warning, and full Mini-Window Saved Profiles & Auto-Roaming controls.
 
 ---
 

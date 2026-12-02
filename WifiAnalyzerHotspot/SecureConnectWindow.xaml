@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="Secure Connect — AnyConnect Wi-Fi Manager (v1.8.1)"
+        Title="Secure Connect — AnyConnect Wi-Fi Manager (v1.9.0)"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="580" Width="380"
         MinHeight="440" MinWidth="340"
@@ -190,7 +190,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="SECURE CONNECT" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF"/>
                                 <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="6,0,0,0">
-                                    <TextBlock Text="{Binding AppVersion, FallbackValue='v1.8.1'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                    <TextBlock Text="{Binding AppVersion, FallbackValue='v1.9.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="AnyConnect Wi-Fi Manager" FontSize="10" Foreground="#8F9EBC"/>
@@ -238,85 +238,143 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Connected Mode -->
                 <DockPanel Grid.Row="0" LastChildFill="True"
                            Visibility="{Binding SecureConnect.IsConnected, Converter={StaticResource BoolVisConv}}">
-                    <Button DockPanel.Dock="Right" Command="{Binding DisconnectNetworkCommand}"
-                            Style="{StaticResource MiniModernBtn}" Height="28" Padding="10,2"
-                            Background="#2B141B" BorderBrush="#FF1744" Foreground="#FF5252"
-                            VerticalAlignment="Center" ToolTip="Disconnect from this Wi-Fi network">
-                        <TextBlock Text="Disconnect" FontSize="11" FontWeight="Bold"/>
-                    </Button>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Command="{Binding OpenCaptivePortalCommand}"
+                                Style="{StaticResource MiniModernBtn}" Height="28" Padding="8,2" Margin="0,0,6,0"
+                                Background="#2B210B" BorderBrush="#FFB300" Foreground="#FFD54F"
+                                Visibility="{Binding SecureConnect.IsCaptivePortalDetected, Converter={StaticResource BoolVisConv}}"
+                                ToolTip="Open detected captive portal login page">
+                            <TextBlock Text="🌐 Login" FontSize="10" FontWeight="Bold"/>
+                        </Button>
+                        <Button Command="{Binding DisconnectNetworkCommand}"
+                                Style="{StaticResource MiniModernBtn}" Height="28" Padding="10,2"
+                                Background="#2B141B" BorderBrush="#FF1744" Foreground="#FF5252"
+                                VerticalAlignment="Center" ToolTip="Disconnect from this Wi-Fi network">
+                            <TextBlock Text="Disconnect" FontSize="11" FontWeight="Bold"/>
+                        </Button>
+                    </StackPanel>
 
                     <StackPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="📶" FontSize="13" Margin="0,0,6,0"/>
                             <TextBlock Text="{Binding SecureConnect.ConnectedSsid}" FontSize="13" FontWeight="Bold" Foreground="#00E5FF" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding SecureConnect.PhyLinkRateText, StringFormat=' • {0}'}" FontSize="10" FontWeight="SemiBold" Foreground="#7DD3FC"
+                                       VerticalAlignment="Center" Visibility="{Binding SecureConnect.HasPhyLinkRate, Converter={StaticResource BoolVisConv}}"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                             <TextBlock Text="{Binding SecureConnect.ConnectedSignal, StringFormat='Signal: {0}%'}" FontSize="10" Foreground="#8F9EBC"/>
                             <TextBlock Text=" • " FontSize="10" Foreground="#475569"/>
-                            <TextBlock Text="{Binding SecureConnect.ConnectedLinkSpeed, StringFormat='Link: {0}'}" FontSize="10" Foreground="#00E676" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding SecureConnect.ConnectedLinkSpeed, StringFormat='Band: {0}'}" FontSize="10" Foreground="#00E676" FontWeight="SemiBold"/>
                             <TextBlock Text=" • " FontSize="10" Foreground="#475569"/>
                             <TextBlock Text="{Binding SecureConnect.ConnectedIp}" FontSize="10" Foreground="#94A3B8"/>
                         </StackPanel>
                     </StackPanel>
                 </DockPanel>
 
-                <!-- Disconnected Mode -->
+                <!-- Disconnected / Radio-Off Mode -->
                 <DockPanel Grid.Row="0" LastChildFill="True"
                            Visibility="{Binding SecureConnect.IsConnected, Converter={StaticResource BoolVisConv}, ConverterParameter=Inverse}">
+                    <Button DockPanel.Dock="Right" Command="{Binding EnableWifiRadioCommand}"
+                            Style="{StaticResource MiniEmeraldBtn}" Height="26" Padding="8,2"
+                            Visibility="{Binding SecureConnect.IsRadioOff, Converter={StaticResource BoolVisConv}}"
+                            ToolTip="Turn Windows Wi-Fi radio ON">
+                        <TextBlock Text="Turn Wi-Fi ON" FontSize="10" FontWeight="Bold"/>
+                    </Button>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="⚪" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Not Connected" FontSize="12" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                        <TextBlock Text="{Binding SecureConnect.RadioStateLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#CBD5E1"/>
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="Select network below" FontSize="10" Foreground="#64748B" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    <TextBlock DockPanel.Dock="Right" Text="Select network below" FontSize="10" Foreground="#64748B" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Visibility="{Binding SecureConnect.IsRadioOff, Converter={StaticResource BoolVisConv}, ConverterParameter=Inverse}"/>
                 </DockPanel>
 
-                <!-- Full Power Indicator -->
-                <Border Grid.Row="1" Background="#0F241A" BorderBrush="#00E676" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,8,0,0"
-                        Visibility="{Binding SecureConnect.IsFullPowerActive, Converter={StaticResource BoolVisConv}}">
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <TextBlock Text="⚡" FontSize="10" Margin="0,0,4,0"/>
-                        <TextBlock Text="FULL POWER ACTIVE: 802.11 PSP Sleep Disabled • 100% Radio Output" FontSize="9" FontWeight="Bold" Foreground="#00E676"/>
-                    </StackPanel>
+                <!-- Full Power & High-Band Quick Bar -->
+                <Border Grid.Row="1" Background="#0F241A" BorderBrush="#194D33" BorderThickness="1" CornerRadius="4" Padding="6,3" Margin="0,8,0,0">
+                    <DockPanel LastChildFill="False">
+                        <CheckBox DockPanel.Dock="Left" IsChecked="{Binding SecureConnect.IsFullPowerActive}"
+                                  Content="Anti-PSP Full Power" FontSize="9" FontWeight="Bold" Foreground="#00E676" VerticalAlignment="Center" Cursor="Hand"
+                                  ToolTip="Disable 802.11 radio sleep while Secure Connect is ON (zero NIC reset)"/>
+                        <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.PreferHighBand}"
+                                  Content="Prefer 5/6 GHz" FontSize="9" FontWeight="SemiBold" Foreground="#00E5FF" VerticalAlignment="Center" Cursor="Hand"/>
+                    </DockPanel>
+                </Border>
+
+                <!-- Hotspot Active Warning -->
+                <Border Grid.Row="2" Background="#251A09" BorderBrush="#FFB300" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,6,0,0"
+                        Visibility="{Binding SecureConnect.HasHotspotActiveNotice, Converter={StaticResource BoolVisConv}}">
+                    <TextBlock Text="{Binding SecureConnect.HotspotActiveNotice}" FontSize="9" Foreground="#FFD54F" TextWrapping="Wrap"/>
                 </Border>
             </Grid>
         </Border>
 
-        <!-- ==================== ROW 2: INLINE PASSWORD PROMPT ==================== -->
-        <Border Grid.Row="2" Style="{StaticResource MiniCardBorder}" Margin="0,0,0,10" Background="#1D2133" BorderBrush="#00E5FF"
-                Visibility="{Binding SecureConnect.IsPasswordPromptOpen, Converter={StaticResource BoolVisConv}}">
-            <StackPanel>
-                <DockPanel LastChildFill="False" Margin="0,0,0,8">
-                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="🔒" FontSize="13" Margin="0,0,6,0"/>
-                        <TextBlock Text="CONNECT TO SECURED WI-FI" FontSize="11" FontWeight="Bold" Foreground="#00E5FF"/>
-                    </StackPanel>
-                    <Button DockPanel.Dock="Right" Command="{Binding CancelPasswordPromptCommand}"
-                            Style="{StaticResource MiniModernBtn}" Width="22" Height="22" Padding="0">
-                        <TextBlock Text="✕" FontSize="10" HorizontalAlignment="Center"/>
-                    </Button>
-                </DockPanel>
+        <!-- ==================== ROW 2: INLINE PASSWORD PROMPT & HIDDEN JOIN ==================== -->
+        <StackPanel Grid.Row="2">
+            <Border Style="{StaticResource MiniCardBorder}" Margin="0,0,0,10" Background="#1D2133" BorderBrush="#00E5FF"
+                    Visibility="{Binding SecureConnect.IsPasswordPromptOpen, Converter={StaticResource BoolVisConv}}">
+                <StackPanel>
+                    <DockPanel LastChildFill="False" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="🔒" FontSize="13" Margin="0,0,6,0"/>
+                            <TextBlock Text="CONNECT TO SECURED WI-FI" FontSize="11" FontWeight="Bold" Foreground="#00E5FF"/>
+                        </StackPanel>
+                        <Button DockPanel.Dock="Right" Command="{Binding CancelPasswordPromptCommand}"
+                                Style="{StaticResource MiniModernBtn}" Width="22" Height="22" Padding="0">
+                            <TextBlock Text="✕" FontSize="10" HorizontalAlignment="Center"/>
+                        </Button>
+                    </DockPanel>
 
-                <TextBlock Text="{Binding SecureConnect.PasswordPromptSsid, StringFormat='Network: {0}'}" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,6"/>
+                    <TextBlock Text="{Binding SecureConnect.PasswordPromptSsid, StringFormat='Network: {0}'}" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,6"/>
 
-                <PasswordBox Style="{StaticResource MiniPasswordBox}"
-                             controls:PasswordBoxHelper.BoundPassword="{Binding SecureConnect.PasswordPromptInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                             controls:PasswordBoxHelper.UpdateOnPasswordChanged="True" Margin="0,0,0,10"/>
+                    <PasswordBox Style="{StaticResource MiniPasswordBox}"
+                                 controls:PasswordBoxHelper.BoundPassword="{Binding SecureConnect.PasswordPromptInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 controls:PasswordBoxHelper.UpdateOnPasswordChanged="True" Margin="0,0,0,10"/>
 
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Command="{Binding CancelPasswordPromptCommand}" Style="{StaticResource MiniModernBtn}" Height="30" Margin="0,0,4,0" Content="Cancel"/>
-                    <Button Grid.Column="1" Command="{Binding SubmitPasswordConnectCommand}" Style="{StaticResource MiniEmeraldBtn}" Height="30" Margin="4,0,0,0" Content="Connect Now"/>
-                </Grid>
-            </StackPanel>
-        </Border>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Command="{Binding CancelPasswordPromptCommand}" Style="{StaticResource MiniModernBtn}" Height="30" Margin="0,0,4,0" Content="Cancel"/>
+                        <Button Grid.Column="1" Command="{Binding SubmitPasswordConnectCommand}" Style="{StaticResource MiniEmeraldBtn}" Height="30" Margin="4,0,0,0" Content="{Binding SecureConnect.PasswordPromptActionLabel}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource MiniCardBorder}" Margin="0,0,0,10" Background="#181F31" BorderBrush="#38BDF8"
+                    Visibility="{Binding SecureConnect.IsHiddenJoinOpen, Converter={StaticResource BoolVisConv}}">
+                <StackPanel>
+                    <DockPanel LastChildFill="False" Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Left" Text="📡 JOIN HIDDEN NETWORK" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                        <Button DockPanel.Dock="Right" Command="{Binding CancelHiddenJoinCommand}" Style="{StaticResource MiniModernBtn}" Width="22" Height="22" Padding="0">
+                            <TextBlock Text="✕" FontSize="10" HorizontalAlignment="Center"/>
+                        </Button>
+                    </DockPanel>
+                    <TextBox Style="{StaticResource MiniTextBox}" Text="{Binding SecureConnect.HiddenSsidInput, UpdateSourceTrigger=PropertyChanged}"
+                             Tag="Hidden SSID name..." Height="28" Margin="0,0,0,6"/>
+                    <ComboBox ItemsSource="{Binding SecureConnect.HiddenAuthOptions}" SelectedItem="{Binding SecureConnect.HiddenAuthSelected}"
+                              Background="#181C2B" Foreground="#F8FAFC" Height="26" FontSize="11" Margin="0,0,0,6"/>
+                    <PasswordBox Style="{StaticResource MiniPasswordBox}"
+                                 controls:PasswordBoxHelper.BoundPassword="{Binding SecureConnect.HiddenPasswordInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 controls:PasswordBoxHelper.UpdateOnPasswordChanged="True"
+                                 Visibility="{Binding SecureConnect.IsHiddenPasswordRequired, Converter={StaticResource BoolVisConv}}"
+                                 Margin="0,0,0,8"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Command="{Binding CancelHiddenJoinCommand}" Style="{StaticResource MiniModernBtn}" Height="28" Margin="0,0,4,0" Content="Cancel"/>
+                        <Button Grid.Column="1" Command="{Binding SubmitHiddenJoinCommand}" Style="{StaticResource MiniEmeraldBtn}" Height="28" Margin="4,0,0,0" Content="Join Hidden"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
 
         <!-- ==================== ROW 3: AVAILABLE & SAVED NETWORKS ==================== -->
         <Border Grid.Row="3" Style="{StaticResource MiniCardBorder}" Padding="8">
@@ -330,11 +388,15 @@
                 <StackPanel Grid.Row="0" Margin="0,0,0,8">
                     <DockPanel Margin="0,0,0,6" LastChildFill="True">
                         <Button DockPanel.Dock="Right" Command="{Binding RefreshSecureConnectNetworksCommand}"
-                                Style="{StaticResource MiniModernBtn}" Height="30" Width="32" Padding="0" Margin="6,0,0,0" ToolTip="Refresh visible Wi-Fi networks now">
-                            <TextBlock Text="🔄" FontSize="12" HorizontalAlignment="Center"/>
+                                Style="{StaticResource MiniModernBtn}" Height="30" Width="30" Padding="0" Margin="4,0,0,0" ToolTip="Refresh visible Wi-Fi networks now">
+                            <TextBlock Text="🔄" FontSize="11" HorizontalAlignment="Center"/>
+                        </Button>
+                        <Button DockPanel.Dock="Right" Command="{Binding OpenHiddenJoinCommand}"
+                                Style="{StaticResource MiniModernBtn}" Height="30" Padding="7,0" Margin="6,0,0,0" ToolTip="Join hidden Wi-Fi SSID">
+                            <TextBlock Text="+ Hidden" FontSize="10" FontWeight="SemiBold" Foreground="#38BDF8"/>
                         </Button>
                         <CheckBox DockPanel.Dock="Right" IsChecked="{Binding SecureConnect.IsAutoRefreshEnabled}"
-                                  Content="Auto (4s)" Foreground="#A3B1CC" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0" Cursor="Hand"
+                                  Content="Auto (4s)" Foreground="#A3B1CC" FontSize="10" VerticalAlignment="Center" Margin="6,0,0,0" Cursor="Hand"
                                   ToolTip="Auto-refresh available networks every 4 seconds"/>
                         <TextBox Style="{StaticResource MiniTextBox}" Text="{Binding SecureConnect.SearchFilter, UpdateSourceTrigger=PropertyChanged}"
                                  Tag="Filter networks or SSID..." Height="30"/>
@@ -350,7 +412,7 @@
                     </DockPanel>
                 </StackPanel>
 
-                <!-- Scrollable List of Available Networks OR Saved Profiles -->
+                <!-- Scrollable List of Available Networks -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding IsChecked, ElementName=ShowSavedProfilesToggle, Converter={StaticResource BoolVisConv}, ConverterParameter=Inverse}">
                     <ItemsControl ItemsSource="{Binding SecureConnect.AvailableNetworks}">
@@ -387,13 +449,11 @@
 
                                         <!-- Action / Connect Button -->
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <!-- Currently Connected Badge -->
                                             <Border Background="#102C1F" BorderBrush="#00E676" BorderThickness="1" CornerRadius="5" Padding="8,4"
                                                     Visibility="{Binding IsConnected, Converter={StaticResource BoolVisConv}}">
                                                 <TextBlock Text="✓ Connected" FontSize="11" FontWeight="Bold" Foreground="#00E676"/>
                                             </Border>
 
-                                            <!-- Connect Button -->
                                             <Button Style="{StaticResource MiniEmeraldBtn}" Height="28" Padding="10,2"
                                                     Command="{Binding DataContext.ConnectToNetworkCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                     CommandParameter="{Binding}"
@@ -411,36 +471,86 @@
                     </ItemsControl>
                 </ScrollViewer>
 
-                <!-- Saved Profiles View -->
+                <!-- Saved Profiles & Roaming View -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding IsChecked, ElementName=ShowSavedProfilesToggle, Converter={StaticResource BoolVisConv}}">
-                    <ItemsControl ItemsSource="{Binding SecureConnect.SavedProfiles}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Background="#161B29" BorderBrush="#232C42" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,6">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding Authentication}" FontSize="9" Foreground="#8F9EBC"/>
+                    <StackPanel>
+                        <!-- Roaming Threshold & Delta Bar -->
+                        <Border Background="#101826" BorderBrush="#1E3350" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock Text="AUTO-ROAMING PREFERENCES" FontSize="9" FontWeight="Bold" Foreground="#00E5FF" Margin="0,0,0,4"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox Grid.Column="0" ItemsSource="{Binding SecureConnect.RoamingSignalThresholdOptions}"
+                                              SelectedItem="{Binding SecureConnect.RoamingSignalThresholdChoice}"
+                                              Height="24" FontSize="10" IsEnabled="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"/>
+                                    <ComboBox Grid.Column="2" ItemsSource="{Binding SecureConnect.RoamingHysteresisDeltaOptions}"
+                                              SelectedItem="{Binding SecureConnect.RoamingHysteresisDeltaChoice}"
+                                              Height="24" FontSize="10" IsEnabled="{Binding SecureConnect.IsSmartAutoRoamingEnabled}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <ItemsControl ItemsSource="{Binding SecureConnect.SavedProfiles}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#161B29" BorderBrush="#232C42" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,6">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis"/>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                        <TextBlock Text="{Binding Authentication}" FontSize="9" Foreground="#8F9EBC"/>
+                                                        <TextBlock Text="{Binding SignalPercent, StringFormat=' • In range: {0}%'}" FontSize="9" Foreground="#00E676"
+                                                                   Visibility="{Binding IsAvailable, Converter={StaticResource BoolVisConv}}"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Style="{StaticResource MiniModernBtn}" Height="26" Width="26" Padding="0" Margin="0,0,4,0"
+                                                            Command="{Binding DataContext.ToggleSavedProfilePasswordCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="Reveal saved password">
+                                                        <TextBlock Text="🔑" FontSize="10" HorizontalAlignment="Center"/>
+                                                    </Button>
+                                                    <Button Style="{StaticResource MiniModernBtn}" Height="26" Width="26" Padding="0" Margin="0,0,4,0"
+                                                            Command="{Binding DataContext.EditSavedProfilePasswordCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="Update saved password">
+                                                        <TextBlock Text="✎" FontSize="11" Foreground="#38BDF8" HorizontalAlignment="Center"/>
+                                                    </Button>
+                                                    <Button Style="{StaticResource MiniEmeraldBtn}" Height="26" Padding="8,2" Margin="0,0,4,0" Content="Connect"
+                                                            Command="{Binding DataContext.ConnectToSavedProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}"/>
+                                                    <Button Style="{StaticResource MiniModernBtn}" Height="26" Padding="7,2" Content="Forget"
+                                                            Foreground="#FF5252" BorderBrush="#FF1744"
+                                                            Command="{Binding DataContext.ForgetProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}"/>
+                                                </StackPanel>
+                                            </Grid>
+                                            <Border Background="#10253B" BorderBrush="#00E5FF" BorderThickness="1" CornerRadius="4" Padding="6,2" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                                    Visibility="{Binding IsPasswordRevealed, Converter={StaticResource BoolVisConv}}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="Key: " FontSize="9" Foreground="#8FA0C2"/>
+                                                    <TextBlock Text="{Binding Password}" FontSize="9" Foreground="#00E5FF" FontWeight="Bold" Margin="0,0,6,0"/>
+                                                    <Button Style="{StaticResource MiniModernBtn}" Height="18" Padding="5,0"
+                                                            Command="{Binding DataContext.CopySavedProfilePasswordCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="Copy password">
+                                                        <TextBlock Text="Copy" FontSize="8" FontWeight="Bold" Foreground="#00E676"/>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Button Style="{StaticResource MiniEmeraldBtn}" Height="26" Padding="8,2" Margin="0,0,6,0" Content="Connect"
-                                                    Command="{Binding DataContext.ConnectToSavedProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}"/>
-                                            <Button Style="{StaticResource MiniModernBtn}" Height="26" Padding="8,2" Content="Forget"
-                                                    Foreground="#FF5252" BorderBrush="#FF1744"
-                                                    Command="{Binding DataContext.ForgetProfileCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>

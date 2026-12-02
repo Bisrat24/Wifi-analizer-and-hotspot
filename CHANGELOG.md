@@ -11,6 +11,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.9.0] - 2026-12-02
+
+### Fixed
+- **Eliminated Wi-Fi Adapter Enable/Disable Reset Loops in Secure Connect:**
+  - Replaced `Set-NetAdapterAdvancedProperty` in `SecureConnectService.SetFullPowerMode` with non-disruptive `powercfg` 802.11 PSP index `0` and conditional `Disable-NetAdapterPowerManagement` (`BuildSafePowerCommand`), stopping miniport driver disable/enable resets on toggle, launch, and exit.
+  - Awaited `App.StartupRestoreTask` before applying startup Secure Connect power mode (`MainViewModel.cs`) to eliminate startup power-restore race conditions.
+  - Replaced temporary/ephemeral profile deletion mid-connection (`WlanDeleteProfile` / `netsh wlan delete profile` in `finally`) with persistent per-user Windows WLAN profiles (`ConnectWithUserProfileAsync`), rolling back only when a newly created profile fails to associate.
+  - Added Wi-Fi-only adapter resolution (`NativeWlanService.EnumerateWifiInterfaces`, `IsWifiNic` filter in `SelectInterface`, and `ResolveSecureConnectWifiAdapter`) so Ethernet fallback adapter names never leak into Wi-Fi or `netsh wlan` commands.
+  - Serialized native connect/disconnect calls with `_connectLock`, wrapped all Secure Connect & Smart Roam transitions with `_isUserActionInProgress` and `ConnectionStabilizerService.BeginSecureConnectHandover()`/`EndSecureConnectHandover()` (preventing Stabilizer NIC resets during handovers), throttled idle `WlanScan` sweeps while connected on Secure Connect, and kept `SavedProfiles` availability/signal live-synced (`ReconcileSavedProfilesLiveState`) on every scan.
+
+### Added
+- **Complete Secure Connect Capabilities & Mini-Window Parity:**
+  - Added real-time Wi-Fi radio/adapter state detection (`WLAN_INTERFACE_INFO.State` + `wlan_intf_opcode_radio_state`), a dedicated **Wi-Fi Adapter** selector, and a one-click **Turn Wi-Fi ON** radio recovery button (`NativeWlanService.SetRadioPowerAsync`).
+  - Exposed explicit **Anti-PSP Full Power** and **Prefer 5 / 6 GHz Dual-Band APs** toggles, real PHY link speed (`RxRateMbps`/`TxRateMbps` in `PhyLinkRateText`), inline **Captive Portal Login** button, and Hotspot active coexistence notice.
+  - Added **Join Hidden / Manual Wi-Fi Network** forms (`MainWindow.xaml`, `SecureConnectWindow.xaml`), **Update Password (`✎`)** action with automatic wrong-password prompt recovery, clean Enterprise (802.1X) handling, incremental Windows WLAN profile sync, and full Mini-Window **Saved Profiles & Auto-Roaming** parity (Reveal/Copy Key, `In range %`, Edit Key, and Roaming preference controls).
+  - Expanded `Services/SelfCheck.cs` with coverage for non-disruptive power scripts, `SavedProfiles` live reconciliation, dual-band preference, Stabilizer handover suppression, and `v1.9.0` consistency.
+
+---
+
 ## [v1.8.1] - 2026-12-02
 
 ### Fixed

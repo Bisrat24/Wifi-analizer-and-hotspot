@@ -35,7 +35,15 @@ namespace WifiAnalyzerHotspot.Services
         public static bool AutoDetectCaptivePortalRedirect { get; set; } = true;
         public static int ProbeTimeoutMs { get; set; } = 1500;
         private static int _settingsEpoch;
+        private static int _secureConnectHandoverCount;
         public static void NotifyNetworkSettingsChanged() => Interlocked.Increment(ref _settingsEpoch);
+        public static void BeginSecureConnectHandover() => Interlocked.Increment(ref _secureConnectHandoverCount);
+        public static void EndSecureConnectHandover()
+        {
+            if (Interlocked.Decrement(ref _secureConnectHandoverCount) < 0)
+                Interlocked.Exchange(ref _secureConnectHandoverCount, 0);
+        }
+        public static bool IsSecureConnectHandoverActive => Volatile.Read(ref _secureConnectHandoverCount) > 0;
 
         public void Dispose()
         {
@@ -440,6 +448,12 @@ namespace WifiAnalyzerHotspot.Services
             }
             else
             {
+                if (IsSecureConnectHandoverActive)
+                {
+                    Log(model, "[RECOVERY] Skipped Wi-Fi reset/reconnect: Secure Connect handover is currently in progress.");
+                    return false;
+                }
+
                 // ==================== WI-FI RECONNECTION ====================
                 if (model.ReconnectStrategy.Contains("Adapter Reset"))
                 {
@@ -905,12 +919,17 @@ namespace WifiAnalyzerHotspot.Services
         private static async Task ConnectToWifiAsync(string ssid, string adapterName)
         {
             if (string.IsNullOrWhiteSpace(ssid)) return;
+            bool isWifiAdapter = !string.IsNullOrWhiteSpace(adapterName) &&
+                NetworkInterface.GetAllNetworkInterfaces().Any(n =>
+                    n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                    n.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase));
+
             var args = new List<string> { "wlan", "connect", $"ssid={ssid}" };
-            if (!string.IsNullOrEmpty(adapterName)) args.Add($"interface={adapterName}");
+            if (isWifiAdapter) args.Add($"interface={adapterName}");
             var procRes = await ProcessRunner.RunAsync("netsh", args.ToArray(), timeoutMs: 8000).ConfigureAwait(false);
             if (!procRes.Completed || procRes.ExitCode != 0)
             {
-                await SecureConnectService.ConnectToProfileAsync(ssid, adapterName).ConfigureAwait(false);
+                await SecureConnectService.ConnectToProfileAsync(ssid, isWifiAdapter ? adapterName : null).ConfigureAwait(false);
             }
         }
 

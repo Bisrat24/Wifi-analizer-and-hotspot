@@ -498,6 +498,20 @@ namespace WifiAnalyzerHotspot.Models
             set { _isSecureConnectFullPower = value; OnPropertyChanged(); }
         }
 
+        private string _selectedSecureConnectAdapter = "";
+        public string SelectedSecureConnectAdapter
+        {
+            get => _selectedSecureConnectAdapter;
+            set { _selectedSecureConnectAdapter = value ?? ""; OnPropertyChanged(); }
+        }
+
+        private bool _preferHighBandInSecureConnect = true;
+        public bool PreferHighBandInSecureConnect
+        {
+            get => _preferHighBandInSecureConnect;
+            set { _preferHighBandInSecureConnect = value; OnPropertyChanged(); }
+        }
+
         private bool _hasMigratedGigabitOptIn = false;
         public bool HasMigratedGigabitOptIn
         {

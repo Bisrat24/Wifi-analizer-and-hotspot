@@ -17,10 +17,12 @@ namespace WifiAnalyzerHotspot.Services
     {
         private static CancellationTokenSource? _pulseCts;
         private static readonly object _lock = new();
+        private static bool _appliedPowerPolicy;
 
         /// <summary>
-        /// Engages or disengages Secure Connect power features. Only per-adapter Wi-Fi
-        /// power-saving properties are changed, and every change is staged for restore.
+        /// Engages or disengages Secure Connect power features without restarting the Wi-Fi driver.
+        /// Uses powercfg 802.11 PSP Maximum Performance and NetAdapterPowerManagement (never
+        /// Set-NetAdapterAdvancedProperty, which forces NDIS miniport disable/enable resets).
         /// </summary>
         public static void SetFullPowerMode(bool enable)
         {
@@ -31,13 +33,21 @@ namespace WifiAnalyzerHotspot.Services
                     LegacyAdapterBoosterService.PreservePowerForSecureConnect = enable;
                     if (enable)
                     {
-                        if (IsWifiConnected()) ApplySafeAdapterPowerMode();
+                        if (!_appliedPowerPolicy)
+                        {
+                            ApplySafePowerPolicy();
+                            _appliedPowerPolicy = true;
+                        }
                         StartMicroPulse();
                     }
                     else
                     {
                         StopMicroPulse();
-                        SystemRestoreService.Release("SecureConnectPower");
+                        _appliedPowerPolicy = false;
+                        if (!LegacyAdapterBoosterService.IsMaxPowerActive)
+                        {
+                            SystemRestoreService.Release("SecureConnectPower");
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -51,56 +61,52 @@ namespace WifiAnalyzerHotspot.Services
         {
             try
             {
-                string ssid = new WifiScannerService().GetConnectedInterfaceInfo().Ssid ?? string.Empty;
-                return !string.IsNullOrWhiteSpace(ssid) &&
-                       !ssid.StartsWith("Disconnected", StringComparison.OrdinalIgnoreCase);
+                return NativeWlanService.GetCurrentConnection().connected;
             }
             catch { return false; }
         }
 
-        private const string QueryWifiPowerScript = @"
-$ErrorActionPreference = 'SilentlyContinue'
-$wifi = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and ($_.InterfaceDescription -match 'Wireless|Wi-Fi|802\.11') }
-foreach ($a in $wifi) {
-    $props = Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Power Saving|Power Save' }
-    foreach ($p in $props) {
-        Write-Output ('PWR_ORIGINAL:' + $a.Name + '|' + $p.DisplayName + '|' + $p.DisplayValue)
-    }
-}
-";
-
-        private const string ApplyWifiPowerScript = @"
-$ErrorActionPreference = 'SilentlyContinue'
-$wifi = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and ($_.InterfaceDescription -match 'Wireless|Wi-Fi|802\.11') }
-foreach ($a in $wifi) {
-    $props = Get-NetAdapterAdvancedProperty -Name $a.Name -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Power Saving|Power Save' }
-    foreach ($p in $props) {
-        $enableVal = @($p.ValidDisplayValues) | Where-Object { $_ -match 'Off|Disable|Maximum Performance|Best' } | Select-Object -First 1
-        if ($enableVal) {
-            try { Set-NetAdapterAdvancedProperty -Name $a.Name -DisplayName $p.DisplayName -DisplayValue $enableVal -ErrorAction Stop | Out-Null } catch {}
-        }
-    }
-}
-";
-
-        private static void ApplySafeAdapterPowerMode()
+        /// <summary>
+        /// Builds the non-disruptive Windows power policy script (powercfg PSP + device sleep off).
+        /// Intentionally omits Set-NetAdapterAdvancedProperty to avoid Wi-Fi NIC resets.
+        /// </summary>
+        internal static string BuildSafePowerCommand(bool enable)
         {
-            var query = ProcessRunner.RunPowerShellAsync(QueryWifiPowerScript, 10000).GetAwaiter().GetResult();
-            if (!query.Completed || string.IsNullOrWhiteSpace(query.Output)) return;
+            int pwrIndex = enable ? 0 : 2;
+            string adapterMgmt = enable
+                ? "if ($pm.AllowComputerToTurnOffDevice -eq 'Enabled') { Disable-NetAdapterPowerManagement -Name $a.Name -ErrorAction SilentlyContinue }"
+                : "if ($pm.AllowComputerToTurnOffDevice -eq 'Disabled') { Enable-NetAdapterPowerManagement -Name $a.Name -ErrorAction SilentlyContinue }";
 
-            var restore = new List<string>();
-            foreach (string raw in query.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            return $@"
+$ErrorActionPreference = 'SilentlyContinue'
+powercfg /setacvalueindex scheme_current 19cbb8fa-5279-450e-adf0-77a9b699e642 12bbebe6-58d6-4636-95bb-3217ef867c1a {pwrIndex} | Out-Null
+powercfg /setdcvalueindex scheme_current 19cbb8fa-5279-450e-adf0-77a9b699e642 12bbebe6-58d6-4636-95bb-3217ef867c1a {pwrIndex} | Out-Null
+powercfg /setactive scheme_current | Out-Null
+Get-NetAdapter | Where-Object {{ $_.InterfaceDescription -match 'Wireless|Wi-Fi|802\.11|WLAN' -and $_.Status -eq 'Up' }} | ForEach-Object {{
+    $a = $_
+    $pm = Get-NetAdapterPowerManagement -Name $a.Name -ErrorAction SilentlyContinue
+    if ($pm) {{ {adapterMgmt} }}
+}}
+";
+        }
+
+        private static void ApplySafePowerPolicy()
+        {
+            if (LegacyAdapterBoosterService.IsMaxPowerActive) return;
+
+            // Check whether Windows power scheme is already at index 0 before modifying/staging restore.
+            var check = ProcessRunner.RunAsync("powercfg.exe",
+                new[] { "/q", "scheme_current", "19cbb8fa-5279-450e-adf0-77a9b699e642", "12bbebe6-58d6-4636-95bb-3217ef867c1a" },
+                timeoutMs: 4000).GetAwaiter().GetResult();
+
+            bool alreadyAcZero = check.Completed && check.Output.Contains("Current AC Power Setting Index: 0x00000000", StringComparison.OrdinalIgnoreCase);
+            bool alreadyDcZero = check.Completed && check.Output.Contains("Current DC Power Setting Index: 0x00000000", StringComparison.OrdinalIgnoreCase);
+
+            if (!alreadyAcZero || !alreadyDcZero)
             {
-                string line = raw.Trim();
-                if (!line.StartsWith("PWR_ORIGINAL:", StringComparison.Ordinal)) continue;
-                string[] parts = line.Substring("PWR_ORIGINAL:".Length).Split('|');
-                if (parts.Length != 3) continue;
-                restore.Add($"try {{ Set-NetAdapterAdvancedProperty -Name '{SystemRestoreService.Escape(parts[0])}' -DisplayName '{SystemRestoreService.Escape(parts[1])}' -DisplayValue '{SystemRestoreService.Escape(parts[2])}' -ErrorAction SilentlyContinue }} catch {{}}");
+                SystemRestoreService.Stage("SecureConnectPower", BuildSafePowerCommand(enable: false));
             }
-            if (restore.Count == 0) return;
-
-            SystemRestoreService.Stage("SecureConnectPower", string.Join(Environment.NewLine, restore));
-            ProcessRunner.RunPowerShellAsync(ApplyWifiPowerScript, 10000).GetAwaiter().GetResult();
+            ProcessRunner.RunPowerShellAsync(BuildSafePowerCommand(enable: true), 8000).GetAwaiter().GetResult();
         }
 
         private static void StartMicroPulse()
@@ -119,8 +125,11 @@ foreach ($a in $wifi) {
                 {
                     try
                     {
-                        // Ultra-lightweight keep-alive pulse keeps the 802.11 radio wake timer active
-                        await ping.SendPingAsync("1.1.1.1", 400, buffer, options);
+                        if (IsWifiConnected())
+                        {
+                            // Ultra-lightweight keep-alive pulse keeps the 802.11 radio wake timer active
+                            await ping.SendPingAsync("1.1.1.1", 400, buffer, options);
+                        }
                     }
                     catch { }
 
@@ -231,17 +240,20 @@ foreach ($a in $wifi) {
         }
 
         /// <summary>
-        /// Copies existing Windows saved networks into the app store once, without modifying Windows.
+        /// Incrementally syncs Windows saved Wi-Fi networks into the Secure Connect store without overwriting existing edits.
         /// </summary>
-        private static void ImportWindowsProfilesOnce()
+        private static void SyncWindowsProfilesIntoStore()
         {
-            if (SecureConnectProfileStore.IsImported) return;
             try
             {
+                var existing = new HashSet<string>(
+                    SecureConnectProfileStore.Load().Select(p => p.Ssid),
+                    StringComparer.OrdinalIgnoreCase);
+
                 foreach (string name in NativeWlanService.GetProfileNames())
                 {
                     if (string.IsNullOrWhiteSpace(name)) continue;
-                    if (SecureConnectProfileStore.Find(name) != null) continue;
+                    if (existing.Contains(name)) continue;
 
                     var result = ProcessRunner.RunAsync("netsh.exe",
                         new[] { "wlan", "show", "profile", $"name={name}", "key=clear" },
@@ -266,30 +278,37 @@ foreach ($a in $wifi) {
                         Encryption = cipher,
                         Password = password
                     });
+                    existing.Add(name);
                 }
             }
             catch (Exception ex) { Debug.WriteLine($"[SecureConnect] import failed: {ex.Message}"); }
-            finally { SecureConnectProfileStore.MarkImported(); }
         }
 
+        internal static List<NativeWlanService.WifiAdapterInfo> GetWifiAdapters() =>
+            NativeWlanService.EnumerateWifiInterfaces();
+
+        internal static Task<(bool success, string message)> SetWifiRadioPowerAsync(bool turnOn, string? adapterName = null) =>
+            NativeWlanService.SetRadioPowerAsync(turnOn, adapterName);
+
         /// <summary>
-        /// Reads profiles owned by Secure Connect. Windows saved networks are never touched.
+        /// Reads saved profiles synced from Windows WLAN + Secure Connect store.
         /// </summary>
         public static List<SavedWifiProfile> GetSavedProfiles()
         {
-            ImportWindowsProfilesOnce();
+            SyncWindowsProfilesIntoStore();
+            var windowsProfiles = new HashSet<string>(NativeWlanService.GetProfileNames(), StringComparer.OrdinalIgnoreCase);
             return SecureConnectProfileStore.Load().Select(p => new SavedWifiProfile
             {
                 Name = p.Ssid,
                 Ssid = p.Ssid,
                 Authentication = p.AuthType,
-                IsAutoConnect = true
+                LastConnected = p.LastConnected,
+                IsAutoConnect = windowsProfiles.Contains(p.Ssid) || !string.IsNullOrEmpty(p.Password)
             }).ToList();
         }
 
         /// <summary>
-        /// Retrieves the cleartext security key/passphrase for a saved Wi-Fi profile using native netsh export.
-        /// Returns null if the network is open, absent, or cannot be queried.
+        /// Retrieves the cleartext security key/passphrase for a saved Wi-Fi profile.
         /// </summary>
         public static Task<string?> GetProfilePasswordAsync(string profileName)
         {
@@ -299,7 +318,7 @@ foreach ($a in $wifi) {
         }
 
         /// <summary>
-        /// Fast connects to a previously saved Wi-Fi profile in under 1 second.
+        /// Fast connects to a previously saved Wi-Fi profile using persistent Windows WLAN profiles.
         /// </summary>
         public static async Task<(bool success, string message)> ConnectToProfileAsync(string profileName, string? adapterName = null)
         {
@@ -307,13 +326,35 @@ foreach ($a in $wifi) {
                 return (false, "Invalid profile name.");
 
             var profile = SecureConnectProfileStore.Find(profileName);
-            if (profile == null) return (false, $"'{profileName}' is not a Secure Connect profile.");
+            bool hasWindowsProfile = NativeWlanService.GetProfileNames()
+                .Any(n => n.Equals(profileName, StringComparison.OrdinalIgnoreCase));
+
+            if (profile == null && !hasWindowsProfile)
+                return (false, $"'{profileName}' is not a saved Wi-Fi profile.");
 
             try
             {
-                string xml = BuildProfileXml(profile.Ssid, profile.Password, profile.AuthType, profile.Encryption, profile.IsHidden);
-                var result = await NativeWlanService.ConnectWithTemporaryProfileAsync(xml, profile.Ssid, adapterName);
-                if (result.success)
+                (bool success, string message) result;
+                if (hasWindowsProfile)
+                {
+                    result = await NativeWlanService.ConnectToProfileAsync(profileName, adapterName);
+                    if (!result.success && profile != null && !profile.AuthType.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Retry by pushing the stored profile XML cleanly if Windows lacked/corrupted the profile
+                        string xml = BuildProfileXml(profile.Ssid, profile.Password, profile.AuthType, profile.Encryption, profile.IsHidden);
+                        result = await NativeWlanService.ConnectWithUserProfileAsync(xml, profile.Ssid, adapterName);
+                    }
+                }
+                else
+                {
+                    if (profile!.AuthType.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
+                        return (false, $"'{profileName}' requires 802.1X Enterprise sign-in via Windows network settings first.");
+
+                    string xml = BuildProfileXml(profile.Ssid, profile.Password, profile.AuthType, profile.Encryption, profile.IsHidden);
+                    result = await NativeWlanService.ConnectWithUserProfileAsync(xml, profile.Ssid, adapterName);
+                }
+
+                if (result.success && profile != null)
                 {
                     profile.LastConnected = DateTime.Now;
                     SecureConnectProfileStore.Upsert(profile);
@@ -324,23 +365,33 @@ foreach ($a in $wifi) {
         }
 
         /// <summary>
-        /// Connects to any Wi-Fi network (new or saved) with password credentials.
-        /// Automatically generates a WPA2/WPA3 profile XML, registers it, and initiates full-speed connection.
+        /// Connects to any Wi-Fi network (new, hidden, or updated credentials) and persists it to Windows + Secure Connect.
         /// </summary>
         public static async Task<(bool success, string message)> ConnectWithPasswordAsync(
             string ssid,
             string password,
             string authType,
             string encType,
-            string? adapterName = null)
+            string? adapterName = null,
+            bool isHidden = false)
         {
             if (string.IsNullOrWhiteSpace(ssid))
                 return (false, "SSID cannot be empty.");
 
+            if (authType.Contains("Enterprise", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasWinProfile = NativeWlanService.GetProfileNames()
+                    .Any(n => n.Equals(ssid, StringComparison.OrdinalIgnoreCase));
+                if (hasWinProfile)
+                    return await NativeWlanService.ConnectToProfileAsync(ssid, adapterName);
+
+                return (false, $"'{ssid}' uses Enterprise (802.1X) authentication. Connect once via Windows Quick Settings, then Secure Connect can fast-reconnect.");
+            }
+
             try
             {
-                string xml = BuildProfileXml(ssid, password, authType, encType);
-                var result = await NativeWlanService.ConnectWithTemporaryProfileAsync(xml, ssid, adapterName);
+                string xml = BuildProfileXml(ssid, password, authType, encType, isHidden);
+                var result = await NativeWlanService.ConnectWithUserProfileAsync(xml, ssid, adapterName);
                 if (!result.success) return result;
 
                 SecureConnectProfileStore.Upsert(new Models.SecureConnectProfile
@@ -349,12 +400,21 @@ foreach ($a in $wifi) {
                     AuthType = authType,
                     Encryption = encType,
                     Password = password,
-                    IsHidden = false,
+                    IsHidden = isHidden,
                     LastConnected = DateTime.Now
                 });
-                return (true, $"Connected to '{ssid}' and saved it to Secure Connect.");
+                return (true, $"Connected to '{ssid}' and saved profile.");
             }
             catch (Exception ex) { return (false, $"Failed to connect to '{ssid}': {ex.Message}"); }
+        }
+
+        /// <summary>
+        /// Updates credentials for an existing saved profile and reconnects with it.
+        /// </summary>
+        public static Task<(bool success, string message)> UpdateAndConnectProfileAsync(
+            string ssid, string newPassword, string authType, string encType, string? adapterName = null, bool isHidden = false)
+        {
+            return ConnectWithPasswordAsync(ssid, newPassword, authType, encType, adapterName, isHidden);
         }
 
         /// <summary>
@@ -366,13 +426,14 @@ foreach ($a in $wifi) {
         }
 
         /// <summary>
-        /// Forgets a profile from the Secure Connect store only. Windows saved networks are untouched.
+        /// Forgets a profile from both Secure Connect and Windows WLAN profiles.
         /// </summary>
-        public static Task<bool> ForgetProfileAsync(string profileName, string? adapterName = null)
+        public static async Task<bool> ForgetProfileAsync(string profileName, string? adapterName = null)
         {
-            if (string.IsNullOrWhiteSpace(profileName)) return Task.FromResult(false);
+            if (string.IsNullOrWhiteSpace(profileName)) return false;
             SecureConnectProfileStore.Remove(profileName);
-            return Task.FromResult(true);
+            await NativeWlanService.DeleteProfileAsync(profileName, adapterName).ConfigureAwait(false);
+            return true;
         }
 
         private static string RunCmd(string exe, params string[] args)
