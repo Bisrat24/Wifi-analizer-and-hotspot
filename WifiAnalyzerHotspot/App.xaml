@@ -76,23 +76,29 @@
 
             <!-- Sleek Dark ComboBox & Item Styles -->
             <Style TargetType="ComboBoxItem">
-                <Setter Property="Background" Value="#141724"/>
-                <Setter Property="Foreground" Value="#E2E8F0"/>
+                <Setter Property="Background" Value="#111522"/>
+                <Setter Property="Foreground" Value="#F1F5F9"/>
                 <Setter Property="Padding" Value="10,6"/>
                 <Setter Property="BorderThickness" Value="0"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ComboBoxItem">
                             <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter VerticalAlignment="Center"/>
+                                <ContentPresenter VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"/>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsHighlighted" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#24304B"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="#253454"/>
+                                    <Setter Property="Foreground" Value="#FFFFFF"/>
                                 </Trigger>
                                 <Trigger Property="IsSelected" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#1B3A4B"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="#133B52"/>
                                     <Setter Property="Foreground" Value="#00E5FF"/>
+                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Foreground" Value="#64748B"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -102,15 +108,15 @@
 
             <Style TargetType="ComboBox">
                 <Setter Property="Background" Value="#181C2B"/>
-                <Setter Property="Foreground" Value="#E2E8F0"/>
-                <Setter Property="BorderBrush" Value="#2D354D"/>
+                <Setter Property="Foreground" Value="#F8FAFC"/>
+                <Setter Property="BorderBrush" Value="#36415C"/>
                 <Setter Property="BorderThickness" Value="1"/>
                 <Setter Property="Padding" Value="8,4"/>
                 <Setter Property="SnapsToDevicePixels" Value="True"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ComboBox">
-                            <Grid>
+                            <Grid x:Name="RootGrid">
                                 <ToggleButton x:Name="ToggleButton"
                                               Background="{TemplateBinding Background}"
                                               BorderBrush="{TemplateBinding BorderBrush}"
@@ -129,16 +135,23 @@
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="22"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <Path Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                          Data="M 0 0 L 4 4 L 8 0 Z" Fill="#94A3B8"/>
+                                                    <Path x:Name="Arrow" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          Data="M 0 0 L 4 4 L 8 0 Z" Fill="#CBD5E1"/>
                                                 </Grid>
                                             </Border>
                                             <ControlTemplate.Triggers>
                                                 <Trigger Property="IsMouseOver" Value="True">
                                                     <Setter TargetName="Border" Property="BorderBrush" Value="#00E5FF"/>
+                                                    <Setter TargetName="Arrow" Property="Fill" Value="#00E5FF"/>
                                                 </Trigger>
                                                 <Trigger Property="IsChecked" Value="True">
                                                     <Setter TargetName="Border" Property="BorderBrush" Value="#00E5FF"/>
+                                                    <Setter TargetName="Arrow" Property="Fill" Value="#00E5FF"/>
+                                                </Trigger>
+                                                <Trigger Property="IsEnabled" Value="False">
+                                                    <Setter TargetName="Border" Property="Background" Value="#131724"/>
+                                                    <Setter TargetName="Border" Property="BorderBrush" Value="#252C40"/>
+                                                    <Setter TargetName="Arrow" Property="Fill" Value="#64748B"/>
                                                 </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -149,13 +162,29 @@
                                                   Content="{TemplateBinding SelectionBoxItem}"
                                                   ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                                   ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
-                                                  Margin="8,3,24,3"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  Margin="8,2,24,2"
                                                   VerticalAlignment="Center"
                                                   HorizontalAlignment="Left"/>
+                                <TextBox x:Name="PART_EditableTextBox"
+                                         Style="{x:Null}"
+                                         HorizontalAlignment="Stretch"
+                                         VerticalAlignment="Center"
+                                         VerticalContentAlignment="Center"
+                                         Margin="8,2,24,2"
+                                         Padding="0"
+                                         Focusable="True"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         Foreground="{TemplateBinding Foreground}"
+                                         CaretBrush="#00E5FF"
+                                         SelectionBrush="#00B0FF"
+                                         Visibility="Collapsed"
+                                         IsReadOnly="{TemplateBinding IsReadOnly}"/>
                                 <Popup x:Name="Popup" Placement="Bottom"
                                        IsOpen="{TemplateBinding IsDropDownOpen}"
                                        AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
-                                    <Border Background="#141724" BorderBrush="#2D354D" BorderThickness="1" CornerRadius="6"
+                                    <Border Background="#111522" BorderBrush="#3B496B" BorderThickness="1" CornerRadius="6"
                                             MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
                                             Margin="0,2,0,0" Padding="0,2">
                                         <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
@@ -164,6 +193,18 @@
                                     </Border>
                                 </Popup>
                             </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsEditable" Value="True">
+                                    <Setter Property="IsTabStop" Value="False"/>
+                                    <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="ContentSite" Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="RootGrid" Property="Opacity" Value="0.6"/>
+                                    <Setter TargetName="ContentSite" Property="TextElement.Foreground" Value="#94A3B8"/>
+                                    <Setter TargetName="PART_EditableTextBox" Property="Foreground" Value="#94A3B8"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>

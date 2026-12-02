@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.0)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.1)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.8.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.8.1'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                 </StackPanel>
                             </StackPanel>
@@ -195,7 +195,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.0)'}">
+                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.8.1)'}">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -1680,7 +1680,7 @@
                                                           SelectedValue="{Binding Priority, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                           SelectedValuePath="Value"
                                                           DisplayMemberPath="DisplayText"
-                                                          Background="#161B29" Foreground="#000000" FontSize="11" Padding="4,1" Height="24"
+                                                          Background="#161B29" Foreground="#F8FAFC" FontSize="11" Padding="4,1" Height="24"
                                                           VerticalAlignment="Center"
                                                           ToolTip="{Binding PriorityDescription}"/>
                                             </DataTemplate>
@@ -1691,7 +1691,7 @@
                                             <DataTemplate>
                                                 <ComboBox ItemsSource="{Binding DataContext.QosLimitOptions, RelativeSource={RelativeSource AncestorType=Window}}"
                                                           SelectedItem="{Binding QosLimit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                          Background="#161B29" Foreground="#000000" FontSize="11" Padding="4,1" Height="24"
+                                                          Background="#161B29" Foreground="#F8FAFC" FontSize="11" Padding="4,1" Height="24"
                                                           VerticalAlignment="Center" ToolTip="Enforce bandwidth throttling cap via Windows NetQoS"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -1933,7 +1933,7 @@
                                 <TextBlock Text="Hotspot Band / Channel Selection" FontSize="11" Foreground="#8FA0C2" Margin="0,0,0,3"/>
                                 <ComboBox ItemsSource="{Binding AvailableHotspotChannels}"
                                           SelectedItem="{Binding HotspotChannelChoice}"
-                                          Background="#181C2B" Foreground="#000000" FontSize="12" Padding="8,6" Margin="0,0,0,10">
+                                          Background="#181C2B" Foreground="#F8FAFC" FontSize="12" Padding="8,6" Margin="0,0,0,10">
                                     <ComboBox.ToolTip>
                                         <ToolTip>
                                             <StackPanel MaxWidth="300">
@@ -2116,7 +2116,7 @@
                                         <TextBlock Text="Check Frequency:" FontSize="11" Foreground="#A2B1CD" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                         <ComboBox ItemsSource="{Binding Hotspot.WatchdogIntervalOptions}"
                                                   SelectedItem="{Binding Hotspot.WatchdogIntervalChoice, Mode=TwoWay}"
-                                                  Background="#181C2B" Foreground="#000000" FontSize="11" Padding="6,2" Height="26" Width="200"
+                                                  Background="#181C2B" Foreground="#F8FAFC" FontSize="11" Padding="6,2" Height="26" Width="200"
                                                   VerticalAlignment="Center" ToolTip="Consecutive unresponsive seconds required before auto-reset countdown triggers"/>
                                     </DockPanel>
                                 </StackPanel>
@@ -2270,7 +2270,7 @@
                                             <TextBlock Text="Target:" FontSize="11" Foreground="#A2B1CD" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                             <ComboBox ItemsSource="{Binding Hotspot.BufferbloatTargetOptions}"
                                                       SelectedItem="{Binding Hotspot.BufferbloatTarget, Mode=TwoWay}"
-                                                      Background="#181C2B" Foreground="#000000" FontSize="11" Padding="6,2" Height="26" Width="145"
+                                                      Background="#181C2B" Foreground="#F8FAFC" FontSize="11" Padding="6,2" Height="26" Width="145"
                                                       VerticalAlignment="Center" ToolTip="Select whether to clamp Hotspot transit only or Entire PC Uplink (All Adapters)"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
@@ -2278,7 +2278,7 @@
                                             <ComboBox ItemsSource="{Binding Hotspot.BufferbloatSpeedOptions}"
                                                       Text="{Binding Hotspot.BufferbloatLineSpeed, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                                       IsEditable="True"
-                                                      Background="#181C2B" Foreground="#000000" FontSize="11" Padding="6,2" Height="26" Width="170"
+                                                      Background="#181C2B" Foreground="#F8FAFC" FontSize="11" Padding="6,2" Height="26" Width="170"
                                                       VerticalAlignment="Center" ToolTip="Select a preset or type any custom speed (e.g. 75 Mbps or 100/20) - Applied when leaving field or pressing Enter"/>
                                         </StackPanel>
                                         <TextBlock Text="{Binding Hotspot.BufferbloatHeadroomText}" FontSize="10" Foreground="#00E676" VerticalAlignment="Center" Margin="0,0,0,4"/>
@@ -2333,7 +2333,7 @@
                                         <TextBlock Text="SNR Steering Threshold:" FontSize="10" Foreground="#A2B1CD" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                         <ComboBox ItemsSource="{Binding Hotspot.BandSteeringThresholdOptions}"
                                                   SelectedItem="{Binding Hotspot.BandSteeringThresholdChoice, Mode=TwoWay}"
-                                                  Background="#181C2B" Foreground="#000000" FontSize="10" Padding="6,2" Height="24" Width="220"
+                                                  Background="#181C2B" Foreground="#F8FAFC" FontSize="10" Padding="6,2" Height="24" Width="220"
                                                   VerticalAlignment="Center" ToolTip="Threshold client link SNR required to steer to 5 GHz / 6 GHz"/>
                                     </DockPanel>
 
@@ -2587,7 +2587,7 @@
                                         <!-- Heartbeat Interval -->
                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Pulse Interval:" Foreground="#8F9EBC" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                         <ComboBox Grid.Row="0" Grid.Column="1" SelectedValue="{Binding Stabilizer.KeepAliveIntervalChoice}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5" Margin="0,0,0,10">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5" Margin="0,0,0,10">
                                             <ComboBoxItem Content="1 second (High Intensity - Gaming/Streaming)"/>
                                             <ComboBoxItem Content="3 seconds (Recommended for Unstable Wi-Fi)"/>
                                             <ComboBoxItem Content="5 seconds (Balanced - Standard Keep-Alive)"/>
@@ -2598,7 +2598,7 @@
                                         <!-- Target Host -->
                                         <TextBlock Grid.Row="1" Grid.Column="0" Text="Target Server:" Foreground="#8F9EBC" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                         <ComboBox Grid.Row="1" Grid.Column="1" Text="{Binding Stabilizer.KeepAliveTarget}" IsEditable="True"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5" Margin="0,0,0,10">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5" Margin="0,0,0,10">
                                             <ComboBoxItem Content="1.1.1.1"/>
                                             <ComboBoxItem Content="8.8.8.8"/>
                                             <ComboBoxItem Content="9.9.9.9"/>
@@ -2608,7 +2608,7 @@
                                         <!-- Probe Method -->
                                         <TextBlock Grid.Row="2" Grid.Column="0" Text="Probe Protocol:" Foreground="#8F9EBC" VerticalAlignment="Center"/>
                                         <ComboBox Grid.Row="2" Grid.Column="1" SelectedValue="{Binding Stabilizer.KeepAliveMethod}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5">
                                             <ComboBoxItem Content="ICMP Ping (Ultra-Lightweight / Fast)"/>
                                             <ComboBoxItem Content="TCP Port 53 (Bypasses Ping Firewalls)"/>
                                             <ComboBoxItem Content="HTTP HEAD (Web Proxy / Captive Portal Bypass)"/>
@@ -2689,7 +2689,7 @@
                                                 <TextBlock Text="LIVE HEARTBEAT LOG" FontSize="10" FontWeight="Bold" Foreground="#7888A8" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                                 <ComboBox ItemsSource="{Binding Stabilizer.LogLimitOptions}"
                                                           SelectedItem="{Binding Stabilizer.KeepAliveLogLimitChoice, Mode=TwoWay}"
-                                                          Background="#181C2B" Foreground="#000000" FontSize="10" Padding="4,1" Height="22" Width="105"
+                                                          Background="#181C2B" Foreground="#F8FAFC" FontSize="10" Padding="4,1" Height="22" Width="105"
                                                           VerticalAlignment="Center" ToolTip="Heartbeat log buffer size limit (50, 100, 300)"/>
                                             </StackPanel>
                                             <TextBlock DockPanel.Dock="Right" Text="LATENCY" FontSize="10" FontWeight="Bold" Foreground="#7888A8" Margin="0,0,60,0" VerticalAlignment="Center"/>
@@ -2835,7 +2835,7 @@
                                         <!-- Failure Threshold -->
                                         <TextBlock Grid.Row="1" Grid.Column="0" Text="Drop Threshold:" Foreground="#8F9EBC" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                         <ComboBox Grid.Row="1" Grid.Column="1" SelectedValue="{Binding Stabilizer.FailureThresholdChoice}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5" Margin="0,0,0,10">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5" Margin="0,0,0,10">
                                             <ComboBoxItem Content="2 consecutive drops (Aggressive Reconnect)"/>
                                             <ComboBoxItem Content="3 consecutive drops (Recommended Standard)"/>
                                             <ComboBoxItem Content="5 consecutive drops (High Tolerance)"/>
@@ -2844,7 +2844,7 @@
                                         <!-- Recovery Strategy -->
                                         <TextBlock Grid.Row="2" Grid.Column="0" Text="Recovery Mode:" Foreground="#8F9EBC" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                         <ComboBox Grid.Row="2" Grid.Column="1" SelectedValue="{Binding Stabilizer.ReconnectStrategy}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5" Margin="0,0,0,10">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5" Margin="0,0,0,10">
                                             <ComboBoxItem Content="Fast Wi-Fi Re-auth (Instant 802.11 Reconnect)"/>
                                             <ComboBoxItem Content="DHCP IP Renew &amp; Reconnect (Fixes IP conflict)"/>
                                             <ComboBoxItem Content="Radio Cycle &amp; Reconnect (Full Wi-Fi Reset)"/>
@@ -2854,7 +2854,7 @@
                                         <!-- VPN & DHCP Buffer (Grace Period) -->
                                         <TextBlock Grid.Row="3" Grid.Column="0" Text="VPN / Link Buffer:" Foreground="#8F9EBC" VerticalAlignment="Center" Margin="0,0,0,10"/>
                                         <ComboBox Grid.Row="3" Grid.Column="1" SelectedValue="{Binding Stabilizer.ReconnectBufferChoice}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5" Margin="0,0,0,10">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5" Margin="0,0,0,10">
                                             <ComboBoxItem Content="10 seconds (Recommended &#x2022; Cisco AnyConnect &amp; VPN)"/>
                                             <ComboBoxItem Content="5 seconds (Fast &#x2022; Standard Home Wi-Fi)"/>
                                             <ComboBoxItem Content="15 seconds (Enterprise VPN &amp; MFA Token)"/>
@@ -2924,7 +2924,7 @@
                                                 <TextBlock Text="WATCHDOG EVENT LOG" FontSize="10" FontWeight="Bold" Foreground="#7888A8" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                                 <ComboBox ItemsSource="{Binding Stabilizer.LogLimitOptions}"
                                                           SelectedItem="{Binding Stabilizer.ReconnectLogLimitChoice, Mode=TwoWay}"
-                                                          Background="#181C2B" Foreground="#000000" FontSize="10" Padding="4,1" Height="22" Width="105"
+                                                          Background="#181C2B" Foreground="#F8FAFC" FontSize="10" Padding="4,1" Height="22" Width="105"
                                                           VerticalAlignment="Center" ToolTip="Watchdog reconnect log buffer size limit (50, 100, 300)"/>
                                             </StackPanel>
                                             <Button DockPanel.Dock="Right" Command="{Binding ClearStabilizerLogsCommand}" Content="Clear Log"
@@ -3497,7 +3497,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Captive Portal Probe URL:" VerticalAlignment="Center" Foreground="#A2B1CD" FontSize="12"/>
                                         <ComboBox Grid.Column="1" SelectedValue="{Binding Settings.SelectedCaptivePortalPreset}" SelectedValuePath="Content"
-                                                  Background="#1E2333" Foreground="#000000" FontSize="12" Padding="8,5">
+                                                  Background="#1E2333" Foreground="#F8FAFC" FontSize="12" Padding="8,5">
                                             <ComboBoxItem Content="Microsoft Connect Test"/>
                                             <ComboBoxItem Content="Google Connectivity Check"/>
                                             <ComboBoxItem Content="Mozilla Firefox Detect Portal"/>

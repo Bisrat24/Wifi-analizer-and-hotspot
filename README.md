@@ -1,6 +1,14 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.8.0)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.8.1)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with full-power radio output, zero throttling, native saved network fast-reconnect (<1s), master on/off passive toggle, and a dedicated compact companion mini window.
+
+---
+
+## ⚡ What's New in v1.8.1: Dark Dropdown Color Contrast & Editable ComboBox Fix
+
+- **High-Contrast Dark Dropdowns (`App.xaml`, `MainWindow.xaml`):**
+  - Fixed all 16 dark-surface dropdowns that still rendered black `#000000` text by updating them to `#F8FAFC` light foregrounds and binding `TextElement.Foreground` explicitly inside `ComboBox` and `ComboBoxItem` templates (protecting `DataGrid` cell dropdowns from parent foreground inheritance).
+  - Enhanced popup contrast (`#111522` menu surface, `#3B496B` border, `#253454` hover, `#133B52` + `#00E5FF` selected item, `#94A3B8` disabled state) and added `PART_EditableTextBox` support for editable dropdowns (`BufferbloatLineSpeed` and `KeepAliveTarget`).
 
 ---
 

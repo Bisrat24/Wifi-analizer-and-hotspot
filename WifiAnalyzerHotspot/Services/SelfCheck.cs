@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.8.0", $"Version string must be v1.8.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.8.1", $"Version string must be v1.8.1 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("5 GHz bonded channel interference & non-DFS SoftAP preference", () =>

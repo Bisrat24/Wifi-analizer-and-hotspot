@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.8.1] - 2026-12-02
+
+### Fixed
+- **Dropdown Color Contrast & Editable `ComboBox` Styling (`App.xaml`, `MainWindow.xaml`):**
+  - Replaced all 16 remaining `Foreground="#000000"` overrides on dark-themed `<ComboBox>` controls across Connected Clients, Hotspot, Watchdog, Anti-Bufferbloat, Band Steering, Keep-Alive, Auto-Reconnect, Log Limits, and Captive Portal settings with crisp light text (`#F8FAFC`).
+  - Strengthened global `ComboBox` and `ComboBoxItem` dark styles in `App.xaml` with explicit `TextElement.Foreground` bindings (preventing DataGrid cell foreground overrides), darker `#111522` popup surfaces with `#3B496B` borders, high-contrast `#253454` hover and `#133B52`/`#00E5FF` selected highlights, and readable `IsEnabled="False"` muted states (`#94A3B8`).
+  - Added `PART_EditableTextBox` template support and `IsEditable="True"` triggers in the global `ComboBox` `ControlTemplate` so editable dropdowns (`BufferbloatLineSpeed`, `KeepAliveTarget`) render white text and cyan carets properly.
+  - Bumped application version to `v1.8.1`.
+
+---
+
 ## [v1.8.0] - 2026-12-02
 
 ### Added
