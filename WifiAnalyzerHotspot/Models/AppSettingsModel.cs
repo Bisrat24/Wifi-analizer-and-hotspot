@@ -704,6 +704,39 @@ namespace WifiAnalyzerHotspot.Models
             set { _minimizeToTrayOnClose = value; OnPropertyChanged(); }
         }
 
+        // ==================== GIT APPLICATION UPDATES ====================
+        private bool _autoCheckForUpdates = true;
+        public bool AutoCheckForUpdates
+        {
+            get => _autoCheckForUpdates;
+            set { _autoCheckForUpdates = value; OnPropertyChanged(); }
+        }
+
+        private string _updateInstallMode = "Manual (Notify & Click to Update)";
+        public string UpdateInstallMode
+        {
+            get => _updateInstallMode;
+            set
+            {
+                _updateInstallMode = string.IsNullOrWhiteSpace(value)
+                    ? "Manual (Notify & Click to Update)"
+                    : value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsAutoInstallUpdates));
+            }
+        }
+
+        [JsonIgnore]
+        public bool IsAutoInstallUpdates =>
+            _updateInstallMode.StartsWith("Automatic", StringComparison.OrdinalIgnoreCase);
+
+        private DateTime? _lastUpdateCheckUtc;
+        public DateTime? LastUpdateCheckUtc
+        {
+            get => _lastUpdateCheckUtc;
+            set { _lastUpdateCheckUtc = value; OnPropertyChanged(); }
+        }
+
         /// <summary>
         /// Creates a shallow editing copy for the Network & Connection Settings modal
         /// so Cancel can discard unsaved edits without touching active settings.
@@ -748,6 +781,9 @@ namespace WifiAnalyzerHotspot.Models
             AutoStartStabilizerOnLaunch = src.AutoStartStabilizerOnLaunch;
             MinimizeToTrayOnClose = src.MinimizeToTrayOnClose;
             StartupStatusMessage = src.StartupStatusMessage;
+
+            AutoCheckForUpdates = src.AutoCheckForUpdates;
+            UpdateInstallMode = src.UpdateInstallMode;
         }
 
         public void ResetModalSettingsToDefaults()

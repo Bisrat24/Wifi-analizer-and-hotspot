@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.10.0] - 2026-12-03
+
+### Added
+- **GitHub Release Update Checker & Self-Updater (`AppUpdateService`, `MainViewModel`, `MainWindow.xaml`):**
+  - Added HTTPS update checking against `origin/main` (`WifiAnalyzerHotspot.csproj` + `CHANGELOG.md`) with SemVer comparison (`IsNewerVersion`), live release notes extraction (`ExtractReleaseNotesForVersion`), automatic launch + 6-hour background checks (`AutoCheckForUpdates`), and manual **Check for Updates Now** triggers.
+  - Added both **Manual (`Notify & Click to Update`)** and **Automatic (`Download & Install When Idle`)** update modes in `AppSettingsModel` and **Settings Modal → Section 5: Application Updates**.
+  - Added 3-layer pre-install verification in `AppUpdateService.DownloadAndVerifyAsync` checking Windows PE (`MZ`) header, `FileVersionInfo >= RemoteVersion`, expected byte size, and Git blob SHA-1 (`ComputeGitBlobSha1Hex`) via the GitHub Git Trees API.
+  - Added an active-session safety deferral when Mobile Hotspot, Speed Test, or Secure Connect handovers are running (preventing mid-session client drops), a 5-second cancelable auto-update countdown banner, a clickable Sidebar `⬆ NEW` badge, and a detached PID-synchronized swap/relaunch script (`LaunchUpdaterAndPrepareRestart`) with `.bak` rollback and startup cleanup in `App.xaml.cs`.
+  - Expanded `Services/SelfCheck.cs` with unit assertions for SemVer comparison, `.csproj` parsing, changelog section extraction, Git blob SHA-1 computation, update settings modal isolation, and `v1.10.0` consistency.
+
+---
+
 ## [v1.9.1] - 2026-12-02
 
 ### Fixed

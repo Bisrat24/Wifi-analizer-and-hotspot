@@ -392,7 +392,30 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.9.1", $"Version string must be v1.9.1 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.0", $"Version string must be v1.10.0 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Git update checker SemVer, csproj parser, changelog notes & blob SHA-1", () =>
+            {
+                Expect(AppUpdateService.IsNewerVersion("v1.10.0", "v1.9.1"), "v1.10.0 must be newer than v1.9.1");
+                Expect(!AppUpdateService.IsNewerVersion("1.9.1", "v1.9.1"), "equal version must not trigger update");
+                Expect(!AppUpdateService.IsNewerVersion("v1.9.0", "v1.9.1"), "older version must not trigger update");
+                Expect(AppUpdateService.ParseCsprojVersion("<Project><PropertyGroup><Version>1.10.0</Version></PropertyGroup></Project>") == "1.10.0", "csproj Version parse failed");
+
+                string md = "## [Unreleased]\n\n---\n\n## [v1.10.0] - 2026-12-03\n\n### Added\n- Git updater\n\n---\n\n## [v1.9.1] - 2026-12-02\n- Old";
+                string notes = AppUpdateService.ExtractReleaseNotesForVersion(md, "v1.10.0");
+                Expect(notes.Contains("Git updater") && !notes.Contains("Old"), $"Changelog extraction mismatch: {notes}");
+
+                // Canonical empty git blob SHA-1: sha1("blob 0\0") == e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+                string emptyBlobSha = AppUpdateService.ComputeGitBlobSha1Hex(Array.Empty<byte>());
+                Expect(emptyBlobSha == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", $"Unexpected Git blob SHA-1: {emptyBlobSha}");
+
+                var settings = new Models.AppSettingsModel { AutoCheckForUpdates = false, UpdateInstallMode = "Automatic (Download & Install When Idle)" };
+                var backup = settings.CloneModalSettings();
+                settings.ResetModalSettingsToDefaults();
+                Expect(settings.AutoCheckForUpdates == true && !settings.IsAutoInstallUpdates, "ResetModalSettingsToDefaults must reset update flags");
+                settings.CopyModalSettingsFrom(backup);
+                Expect(settings.AutoCheckForUpdates == false && settings.IsAutoInstallUpdates, "CopyModalSettingsFrom must restore update flags");
             }, failures);
 
             Check("Sleep/wake grace window & Stabilizer placeholder target guards", () =>

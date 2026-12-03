@@ -1,6 +1,18 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.9.1)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.10.0)
 
-A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, and **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with non-disruptive full-power radio output, persistent native saved profiles (<1s reconnect), radio state & adapter controls, master on/off passive toggle, and a dedicated compact companion mini window.
+A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.10.0: Git Update Checker & Manual / Automatic Self-Updater
+
+- **GitHub `origin/main` Update Checking (`AppUpdateService`):**
+  - Checks `WifiAnalyzerHotspot.csproj` and extracts release notes directly from `CHANGELOG.md` on `origin/main` automatically at launch (optional), every 6 hours, or manually via **Settings → Application Updates** / top banner.
+- **Manual or Automatic Update Modes:**
+  - Choose between **Manual (Notify & Click to Update)** or **Automatic (Download & Install When Idle)** in Settings Modal Section 5, with a live progress bar, dismissible top update banner, and Sidebar `⬆ NEW` indicator.
+- **Verified In-Place Replacement & Active-Hotspot Guard:**
+  - Downloads `WifiAnalyzerHotspot.exe` over HTTPS and verifies Windows PE headers (`MZ`), `FileVersionInfo`, byte length, and exact Git blob SHA-1 via GitHub's Git Trees API before swapping binaries and relaunching.
+  - Automatically defers auto-restart if Mobile Hotspot, Speed Test, or Secure Connect handovers are active so connected clients are never dropped mid-session.
 
 ---
 

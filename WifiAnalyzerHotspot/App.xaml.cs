@@ -163,8 +163,12 @@ namespace WifiAnalyzerHotspot
 
             base.OnStartup(e);
 
-            // 3b. Replay any system settings left changed by a crash or forced exit.
-            StartupRestoreTask = Task.Run(() => Services.SystemRestoreService.RunPending());
+            // 3b. Replay any system settings left changed by a crash or forced exit, and clean old update files.
+            StartupRestoreTask = Task.Run(() =>
+            {
+                Services.SystemRestoreService.RunPending();
+                Services.AppUpdateService.CleanupOldUpdateArtifacts();
+            });
 
             // 4. Elevate process priority to High (High responsiveness without starving OS input/audio/DWM)
             try
@@ -253,6 +257,19 @@ namespace WifiAnalyzerHotspot
                     File.Delete(CrashLogPath);
                 }
                 File.AppendAllText(CrashLogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{type}] {message}\n");
+            }
+            catch { }
+        }
+
+        public static void ShutdownForUpdate()
+        {
+            try
+            {
+                if (Current?.MainWindow is MainWindow mw)
+                {
+                    mw.PrepareForExplicitExit();
+                }
+                Current?.Shutdown();
             }
             catch { }
         }

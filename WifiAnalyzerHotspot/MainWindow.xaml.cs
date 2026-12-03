@@ -230,11 +230,16 @@ namespace WifiAnalyzerHotspot
             Focus();
         }
 
-        private void ShutdownApp()
+        internal void PrepareForExplicitExit()
         {
             _isExplicitExit = true;
             _trayManager?.Dispose();
             _trayManager = null;
+        }
+
+        private void ShutdownApp()
+        {
+            PrepareForExplicitExit();
             Application.Current.Shutdown();
         }
 

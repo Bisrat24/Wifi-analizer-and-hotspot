@@ -78,6 +78,10 @@ namespace WifiAnalyzerHotspot.ViewModels
         private NetworkAddressChangedEventHandler? _networkAddressChangedHandler;
         private NetworkAvailabilityChangedEventHandler? _networkAvailabilityChangedHandler;
         private PowerModeChangedEventHandler? _powerModeChangedHandler;
+        private DispatcherTimer? _updateCheckTimer;
+        private CancellationTokenSource? _updateCts;
+        private string _stagedUpdatePath = string.Empty;
+        private string _stagedUpdateVersion = string.Empty;
 
         private string _hotspotSsidInput = "Wifi_Hotspot";
         private string _hotspotPasswordInput = string.Empty;
@@ -85,9 +89,90 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.9.1";
+        public const string AppVersionString = "v1.10.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
+
+        // ── Git Application Update State ──
+        private bool _isCheckingForUpdates;
+        private bool _isUpdateAvailable;
+        private bool _isUpdateBannerVisible;
+        private bool _isUpdating;
+        private int _updateDownloadProgress;
+        private bool _isUpdateAutoCountdownActive;
+        private string _latestAvailableVersion = string.Empty;
+        private string _updateStatusMessage = $"Current version: {AppVersionString} • Git auto-update ready";
+        private string _updateReleaseNotes = string.Empty;
+
+        public ObservableCollection<string> UpdateInstallModeOptions { get; } = new()
+        {
+            "Manual (Notify & Click to Update)",
+            "Automatic (Download & Install When Idle)"
+        };
+
+        public bool IsCheckingForUpdates
+        {
+            get => _isCheckingForUpdates;
+            set { _isCheckingForUpdates = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanCheckForUpdates)); }
+        }
+
+        public bool CanCheckForUpdates => !_isCheckingForUpdates && !_isUpdating;
+
+        public bool IsUpdateAvailable
+        {
+            get => _isUpdateAvailable;
+            set { _isUpdateAvailable = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanInstallUpdate)); }
+        }
+
+        public bool IsUpdateBannerVisible
+        {
+            get => _isUpdateBannerVisible;
+            set { _isUpdateBannerVisible = value; OnPropertyChanged(); }
+        }
+
+        public bool IsUpdating
+        {
+            get => _isUpdating;
+            set { _isUpdating = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanCheckForUpdates)); OnPropertyChanged(nameof(CanInstallUpdate)); }
+        }
+
+        public bool CanInstallUpdate => _isUpdateAvailable && !_isUpdating;
+
+        public int UpdateDownloadProgress
+        {
+            get => _updateDownloadProgress;
+            set { _updateDownloadProgress = Math.Clamp(value, 0, 100); OnPropertyChanged(); }
+        }
+
+        public bool IsUpdateAutoCountdownActive
+        {
+            get => _isUpdateAutoCountdownActive;
+            set { _isUpdateAutoCountdownActive = value; OnPropertyChanged(); }
+        }
+
+        public string LatestAvailableVersion
+        {
+            get => _latestAvailableVersion;
+            set { _latestAvailableVersion = value ?? string.Empty; OnPropertyChanged(); }
+        }
+
+        public string UpdateStatusMessage
+        {
+            get => _updateStatusMessage;
+            set { _updateStatusMessage = value ?? string.Empty; OnPropertyChanged(); }
+        }
+
+        public string UpdateReleaseNotes
+        {
+            get => _updateReleaseNotes;
+            set { _updateReleaseNotes = value ?? string.Empty; OnPropertyChanged(); OnPropertyChanged(nameof(HasUpdateReleaseNotes)); }
+        }
+
+        public bool HasUpdateReleaseNotes => !string.IsNullOrWhiteSpace(_updateReleaseNotes);
+
+        public string LastUpdateCheckText => _settings?.LastUpdateCheckUtc.HasValue == true
+            ? $"Last checked: {_settings.LastUpdateCheckUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm}"
+            : "Last checked: Never";
 
         // ── Single-Radio Hardware Concurrency & Band Conflict Diagnostics ──
         private bool _hasHotspotBandConflict;
@@ -668,6 +753,11 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ICommand CloseSettingsCommand { get; }
         public ICommand SaveSettingsCommand { get; }
         public ICommand ResetSettingsCommand { get; }
+        public ICommand CheckForUpdatesCommand { get; }
+        public ICommand InstallUpdateCommand { get; }
+        public ICommand CancelAutoUpdateCommand { get; }
+        public ICommand DismissUpdateBannerCommand { get; }
+        public ICommand OpenUpdatesSettingsCommand { get; }
         public ICommand TestDohCommand { get; }
         public ICommand ApplyDohToAdapterCommand { get; }
         public ICommand RestoreDhcpDnsCommand { get; }
@@ -1782,6 +1872,40 @@ namespace WifiAnalyzerHotspot.ViewModels
                 Settings.DnsStatusMessage = "✓ Modal settings reset to defaults (Hotspot & client policies preserved). Click Save & Apply to persist.";
             });
 
+            CheckForUpdatesCommand = new RelayCommand(
+                async () => await CheckForUpdatesInternalAsync(isManual: true),
+                () => CanCheckForUpdates);
+
+            InstallUpdateCommand = new RelayCommand(
+                async () => await InstallUpdateInternalAsync(isManual: true),
+                () => CanInstallUpdate);
+
+            CancelAutoUpdateCommand = new RelayCommand(() =>
+            {
+                try { _updateCts?.Cancel(); } catch { }
+                IsUpdateAutoCountdownActive = false;
+                IsUpdating = false;
+                UpdateStatusMessage = IsUpdateAvailable
+                    ? $"Update {LatestAvailableVersion} ready — click 'Update Now' when ready."
+                    : $"Current version: {AppVersionString}";
+            });
+
+            DismissUpdateBannerCommand = new RelayCommand(() =>
+            {
+                try { if (IsUpdateAutoCountdownActive) _updateCts?.Cancel(); } catch { }
+                IsUpdateAutoCountdownActive = false;
+                IsUpdateBannerVisible = false;
+            });
+
+            OpenUpdatesSettingsCommand = new RelayCommand(() =>
+            {
+                if (!IsSettingsOpen)
+                {
+                    settingsModalBackup = Settings.CloneModalSettings();
+                    IsSettingsOpen = true;
+                }
+            });
+
             TestDohCommand = new RelayCommand(async () =>
             {
                 Settings.IsDnsTesting = true;
@@ -2105,6 +2229,33 @@ namespace WifiAnalyzerHotspot.ViewModels
                 }
             };
             try { SystemEvents.PowerModeChanged += _powerModeChangedHandler; } catch { }
+
+            // Periodic Git update check every 6 hours + optional launch check
+            _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+            _updateCheckTimer.Tick += async (s, e) =>
+            {
+                if (Settings.AutoCheckForUpdates && CanCheckForUpdates)
+                {
+                    await CheckForUpdatesInternalAsync(isManual: false);
+                }
+            };
+            _updateCheckTimer.Start();
+
+            if (_settings.AutoCheckForUpdates)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(6000).ConfigureAwait(false);
+                    if (_isDisposed) return;
+                    await Application.Current!.Dispatcher.InvokeAsync(async () =>
+                    {
+                        if (!_isDisposed && Settings.AutoCheckForUpdates)
+                        {
+                            await CheckForUpdatesInternalAsync(isManual: false);
+                        }
+                    });
+                });
+            }
 
             // Wi-Fi scanner timer: runs every 4 seconds on UI Dispatcher
             _scanTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
@@ -4382,6 +4533,170 @@ namespace WifiAnalyzerHotspot.ViewModels
 
         #endregion
 
+        #region Application Updates
+
+        private bool IsBusyForAutoUpdateRestart() =>
+            Hotspot.IsRunning || SpeedMetrics.IsTesting || SecureConnect.IsConnecting;
+
+        public async Task CheckForUpdatesInternalAsync(bool isManual)
+        {
+            if (IsCheckingForUpdates || IsUpdating) return;
+
+            IsCheckingForUpdates = true;
+            if (isManual) UpdateStatusMessage = "Checking GitHub origin/main for newer releases...";
+
+            try
+            {
+                var res = await AppUpdateService.CheckForUpdateAsync(AppVersionString);
+                _settings.LastUpdateCheckUtc = DateTime.UtcNow;
+                OnPropertyChanged(nameof(LastUpdateCheckText));
+                if (isManual) _settingsService.SaveSettings(_settings);
+
+                if (!res.Success)
+                {
+                    if (isManual)
+                    {
+                        UpdateStatusMessage = $"⚠ {res.ErrorMessage}";
+                    }
+                    return;
+                }
+
+                if (res.IsUpdateAvailable)
+                {
+                    IsUpdateAvailable = true;
+                    LatestAvailableVersion = res.LatestVersion;
+                    UpdateReleaseNotes = string.IsNullOrWhiteSpace(res.ReleaseNotes)
+                        ? $"New release {res.LatestVersion} is published on GitHub (main)."
+                        : res.ReleaseNotes;
+                    UpdateStatusMessage = $"⬆ Update available: {res.LatestVersion} (installed: {AppVersionString})";
+                    IsUpdateBannerVisible = true;
+
+                    if (Settings.IsAutoInstallUpdates)
+                    {
+                        await InstallUpdateInternalAsync(isManual: false);
+                    }
+                }
+                else
+                {
+                    IsUpdateAvailable = false;
+                    LatestAvailableVersion = res.LatestVersion;
+                    UpdateReleaseNotes = string.Empty;
+                    IsUpdateBannerVisible = false;
+                    UpdateStatusMessage = $"✓ Up to date ({AppVersionString})";
+                }
+            }
+            catch (Exception ex)
+            {
+                if (isManual) UpdateStatusMessage = $"⚠ Update check failed: {ex.Message}";
+            }
+            finally
+            {
+                IsCheckingForUpdates = false;
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        public async Task InstallUpdateInternalAsync(bool isManual)
+        {
+            if (!IsUpdateAvailable || IsUpdating) return;
+
+            string targetVersion = LatestAvailableVersion;
+            if (!AppUpdateService.CanSelfUpdateRunningExecutable(out _, out string hostReason))
+            {
+                if (isManual) UpdateStatusMessage = $"⚠ {hostReason}";
+                return;
+            }
+
+            _updateCts?.Cancel();
+            _updateCts?.Dispose();
+            _updateCts = new CancellationTokenSource();
+            var token = _updateCts.Token;
+
+            IsUpdating = true;
+            UpdateDownloadProgress = 0;
+
+            try
+            {
+                string stagedPath = _stagedUpdatePath;
+                if (string.IsNullOrWhiteSpace(stagedPath) ||
+                    !string.Equals(_stagedUpdateVersion, targetVersion, StringComparison.OrdinalIgnoreCase) ||
+                    !System.IO.File.Exists(stagedPath))
+                {
+                    UpdateStatusMessage = $"Downloading & verifying {targetVersion} from GitHub...";
+                    var progress = new Progress<int>(pct =>
+                    {
+                        UpdateDownloadProgress = pct;
+                        UpdateStatusMessage = $"Downloading {targetVersion} from GitHub... {pct}%";
+                    });
+
+                    var dl = await AppUpdateService.DownloadAndVerifyAsync(targetVersion, progress, token);
+                    if (!dl.Success)
+                    {
+                        UpdateStatusMessage = $"⚠ {dl.ErrorMessage}";
+                        return;
+                    }
+
+                    stagedPath = dl.StagedFilePath;
+                    _stagedUpdatePath = stagedPath;
+                    _stagedUpdateVersion = targetVersion;
+                }
+
+                // Defer automatic restart when Hotspot / Speed Test / Wi-Fi connect is active so clients are never dropped unexpectedly.
+                if (!isManual && IsBusyForAutoUpdateRestart())
+                {
+                    UpdateDownloadProgress = 100;
+                    UpdateStatusMessage = $"✓ {targetVersion} downloaded & verified — click 'Update Now' when Hotspot/test is idle.";
+                    IsUpdateBannerVisible = true;
+                    return;
+                }
+
+                if (!isManual)
+                {
+                    IsUpdateAutoCountdownActive = true;
+                    for (int sec = 5; sec > 0; sec--)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        UpdateStatusMessage = $"✓ {targetVersion} verified — restarting to update in {sec}s...";
+                        await Task.Delay(1000, token);
+                    }
+                    IsUpdateAutoCountdownActive = false;
+
+                    if (IsBusyForAutoUpdateRestart())
+                    {
+                        UpdateStatusMessage = $"✓ {targetVersion} ready — click 'Update Now' when Hotspot is idle.";
+                        return;
+                    }
+                }
+
+                UpdateStatusMessage = $"Applying {targetVersion} and restarting...";
+                var (launched, err) = AppUpdateService.LaunchUpdaterAndPrepareRestart(stagedPath, App.IsStartMinimized);
+                if (!launched)
+                {
+                    UpdateStatusMessage = $"⚠ {err}";
+                    return;
+                }
+
+                App.ShutdownForUpdate();
+            }
+            catch (OperationCanceledException)
+            {
+                IsUpdateAutoCountdownActive = false;
+                UpdateStatusMessage = $"Update {targetVersion} downloaded — click 'Update Now' when ready.";
+            }
+            catch (Exception ex)
+            {
+                IsUpdateAutoCountdownActive = false;
+                UpdateStatusMessage = $"⚠ Update install error: {ex.Message}";
+            }
+            finally
+            {
+                IsUpdating = false;
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        #endregion
+
         public void Dispose()
         {
             _isDisposed = true;
@@ -4400,6 +4715,8 @@ namespace WifiAnalyzerHotspot.ViewModels
             _scanTimer?.Stop();
             _trafficTimer?.Stop();
             _settingsDebounceTimer?.Stop();
+            _updateCheckTimer?.Stop();
+            try { _updateCts?.Cancel(); _updateCts?.Dispose(); } catch { }
             _speedTestCts?.Cancel();
             _speedTestCts?.Dispose();
 
