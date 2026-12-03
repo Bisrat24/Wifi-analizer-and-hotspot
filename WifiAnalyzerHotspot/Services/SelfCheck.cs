@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.1", $"Version string must be v1.11.1 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.2", $"Version string must be v1.11.2 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Manifest, XAML, and installer alignment", () =>
@@ -467,11 +467,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     var vm = new ViewModels.MainViewModel
                     {
-                        LatestAvailableVersion = "v1.11.1",
+                        LatestAvailableVersion = "v1.11.2",
                         IsUpdateAvailable = true
                     };
                     Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
-                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.1");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.2");
                     Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
                 }
                 finally

@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.11.2] - 2026-12-03
+
+### Changed
+- Bumped application version, manifest, installer metadata, and XAML fallbacks to `v1.11.2` and rebuilt standalone and Inno Setup distribution packages.
+
+---
+
 ## [v1.11.1] - 2026-12-03
 
 ### Fixed
