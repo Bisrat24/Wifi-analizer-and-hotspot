@@ -30,14 +30,15 @@ namespace WifiAnalyzerHotspot.Services
     }
 
     /// <summary>
-    /// Checks GitHub origin/main for newer releases, downloads the published executable,
-    /// verifies PE structure + file version + Git blob SHA-1 integrity, and stages safe self-replacement.
+    /// Checks GitHub origin/main for newer releases, downloads the published Inno Setup installer,
+    /// verifies PE structure + installer version + Git blob SHA-1 integrity, and launches the upgrade + restart.
     /// </summary>
     public static class AppUpdateService
     {
         private const string RepoOwner = "Bisrat24";
         private const string RepoName = "Wifi-analizer-and-hotspot";
         private const string Branch = "main";
+        internal const string InstallerAppIdKey = @"{7A8E5F4C-9B2D-4E6A-8C31-5D0F1B2A3E44}_is1";
 
         private static readonly string CsprojRawUrl =
             $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/{Branch}/WifiAnalyzerHotspot/WifiAnalyzerHotspot.csproj";
@@ -45,8 +46,20 @@ namespace WifiAnalyzerHotspot.Services
             $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/{Branch}/CHANGELOG.md";
         private static readonly string GitTreeApiUrl =
             $"https://api.github.com/repos/{RepoOwner}/{RepoName}/git/trees/{Branch}";
-        private static readonly string ExeRawDownloadUrl =
-            $"https://github.com/{RepoOwner}/{RepoName}/raw/{Branch}/WifiAnalyzerHotspot.exe";
+
+        internal static string BuildInstallerFileName(string version)
+        {
+            if (TryParseSemVer(version, out var parsed))
+            {
+                var n = Normalize3(parsed);
+                return $"WifiAnalyzerHotspotSetup_{n.Major}.{n.Minor}.{n.Build}.exe";
+            }
+            string clean = (version ?? string.Empty).Trim().TrimStart('v', 'V');
+            return $"WifiAnalyzerHotspotSetup_{clean}.exe";
+        }
+
+        internal static string BuildInstallerDownloadUrl(string installerFileName) =>
+            $"https://github.com/{RepoOwner}/{RepoName}/raw/{Branch}/{Uri.EscapeDataString(installerFileName)}";
 
         private static readonly string UpdatesDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -235,10 +248,12 @@ namespace WifiAnalyzerHotspot.Services
         {
             try
             {
+                string installerFileName = BuildInstallerFileName(expectedMinVersion);
                 string? expectedSha = null;
                 long expectedSize = -1;
+                bool treeLookupOk = false;
 
-                // Query GitHub Git Trees API for exact blob SHA-1 and byte size (handles >1 MB binaries cleanly).
+                // Query GitHub Git Trees API for exact blob SHA-1 and byte size of the versioned setup installer.
                 try
                 {
                     using var apiClient = CreateClient(settings, TimeSpan.FromSeconds(15));
@@ -247,6 +262,7 @@ namespace WifiAnalyzerHotspot.Services
                     using var treeResp = await apiClient.SendAsync(treeReq, token).ConfigureAwait(false);
                     if (treeResp.IsSuccessStatusCode)
                     {
+                        treeLookupOk = true;
                         string json = await treeResp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
                         using var doc = JsonDocument.Parse(json);
                         if (doc.RootElement.TryGetProperty("tree", out var treeArr) && treeArr.ValueKind == JsonValueKind.Array)
@@ -254,7 +270,7 @@ namespace WifiAnalyzerHotspot.Services
                             foreach (var entry in treeArr.EnumerateArray())
                             {
                                 if (entry.TryGetProperty("path", out var pathProp) &&
-                                    string.Equals(pathProp.GetString(), "WifiAnalyzerHotspot.exe", StringComparison.Ordinal))
+                                    string.Equals(pathProp.GetString(), installerFileName, StringComparison.Ordinal))
                                 {
                                     expectedSha = entry.TryGetProperty("sha", out var sProp) ? sProp.GetString() : null;
                                     expectedSize = entry.TryGetProperty("size", out var szProp) && szProp.TryGetInt64(out long sz) ? sz : -1;
@@ -268,7 +284,7 @@ namespace WifiAnalyzerHotspot.Services
                         return new UpdateDownloadResult
                         {
                             Success = false,
-                            ErrorMessage = "GitHub API rate limit reached while verifying checksum; please retry in a few minutes."
+                            ErrorMessage = "GitHub API rate limit reached while verifying installer checksum; please retry in a few minutes."
                         };
                     }
                 }
@@ -278,25 +294,37 @@ namespace WifiAnalyzerHotspot.Services
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = $"Could not verify GitHub release checksum: {ex.Message}"
+                        ErrorMessage = $"Could not verify GitHub installer checksum: {ex.Message}"
                     };
                 }
 
-                Directory.CreateDirectory(UpdatesDirectory);
-                string stagedPath = Path.Combine(UpdatesDirectory, "WifiAnalyzerHotspot_staged.exe");
-                if (File.Exists(stagedPath)) File.Delete(stagedPath);
-
-                long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                using var downloadClient = CreateClient(settings, TimeSpan.FromMinutes(4));
-
-                using var resp = await downloadClient.GetAsync($"{ExeRawDownloadUrl}?t={ts}", HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode)
+                if (treeLookupOk && string.IsNullOrWhiteSpace(expectedSha))
                 {
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = $"Download failed (HTTP {(int)resp.StatusCode})."
+                        ErrorMessage = $"Installer package {installerFileName} is still publishing on GitHub — please retry shortly."
                     };
+                }
+
+                Directory.CreateDirectory(UpdatesDirectory);
+                foreach (string oldExe in Directory.GetFiles(UpdatesDirectory, "*.exe"))
+                {
+                    try { File.Delete(oldExe); } catch { }
+                }
+                string stagedPath = Path.Combine(UpdatesDirectory, installerFileName);
+
+                long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                using var downloadClient = CreateClient(settings, TimeSpan.FromMinutes(4));
+                string downloadUrl = $"{BuildInstallerDownloadUrl(installerFileName)}?t={ts}";
+
+                using var resp = await downloadClient.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    string err = resp.StatusCode == HttpStatusCode.NotFound
+                        ? $"Installer package {installerFileName} is not yet available on GitHub — please retry shortly."
+                        : $"Installer download failed (HTTP {(int)resp.StatusCode}).";
+                    return new UpdateDownloadResult { Success = false, ErrorMessage = err };
                 }
 
                 long totalBytes = resp.Content.Headers.ContentLength ?? (expectedSize > 0 ? expectedSize : -1);
@@ -330,7 +358,7 @@ namespace WifiAnalyzerHotspot.Services
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = "Downloaded file failed Windows PE executable validation."
+                        ErrorMessage = "Downloaded installer failed Windows PE executable validation."
                     };
                 }
 
@@ -340,7 +368,7 @@ namespace WifiAnalyzerHotspot.Services
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = $"Downloaded file size mismatch ({downloadedBytes.Length} vs {expectedSize} bytes)."
+                        ErrorMessage = $"Downloaded installer size mismatch ({downloadedBytes.Length} vs {expectedSize} bytes)."
                     };
                 }
 
@@ -353,7 +381,7 @@ namespace WifiAnalyzerHotspot.Services
                         return new UpdateDownloadResult
                         {
                             Success = false,
-                            ErrorMessage = "Integrity verification failed (Git blob SHA-1 mismatch)."
+                            ErrorMessage = "Installer integrity verification failed (Git blob SHA-1 mismatch)."
                         };
                     }
                 }
@@ -367,7 +395,7 @@ namespace WifiAnalyzerHotspot.Services
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = $"Release binary ({fvi.FileVersion ?? "unknown"}) is still publishing on GitHub behind {expectedMinVersion} — please retry shortly."
+                        ErrorMessage = $"Installer version ({fvi.FileVersion ?? "unknown"}) is behind {expectedMinVersion} — please retry shortly."
                     };
                 }
 
@@ -398,47 +426,30 @@ namespace WifiAnalyzerHotspot.Services
             }
             if (!Path.GetFileName(currentExePath).Equals("WifiAnalyzerHotspot.exe", StringComparison.OrdinalIgnoreCase))
             {
-                reason = "In-place self-update requires running WifiAnalyzerHotspot.exe directly (not dotnet dev host).";
+                reason = "In-app upgrade requires running WifiAnalyzerHotspot.exe directly (not dotnet dev host).";
                 return false;
-            }
-
-            string? dir = Path.GetDirectoryName(currentExePath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                string probe = Path.Combine(dir, $".update_writecheck_{Guid.NewGuid():N}.tmp");
-                try
-                {
-                    File.WriteAllText(probe, "ok");
-                    File.Delete(probe);
-                }
-                catch
-                {
-                    reason = "Install folder is write-protected; run as Administrator or move WifiAnalyzerHotspot.exe to a writable folder.";
-                    return false;
-                }
             }
 
             reason = string.Empty;
             return true;
         }
 
-        internal static string BuildUpdaterScript(int pid, string targetExe, string stagedExe, bool launchMinimized)
+        internal static string BuildUpdaterScript(int pid, string installerPath, bool launchMinimized)
         {
-            string bakPath = targetExe + ".bak";
-            string targetDir = Path.GetDirectoryName(targetExe) ?? AppContext.BaseDirectory;
-            string logPath = Path.Combine(UpdatesDirectory, "updater.log");
-            string argsParam = launchMinimized ? " -ArgumentList '--minimized'" : string.Empty;
-            string rawArgs = launchMinimized ? "--minimized" : string.Empty;
+            string updatesDir = Path.GetDirectoryName(installerPath) ?? UpdatesDirectory;
+            string logPath = Path.Combine(updatesDir, "updater.log");
+            string installLogPath = Path.Combine(updatesDir, "install.log");
+            string autoSwitch = launchMinimized ? "/AUTOUPGRADEMINIMIZED" : "/AUTOUPGRADE";
+            string fallbackArgs = launchMinimized ? " -ArgumentList '--minimized'" : string.Empty;
 
             static string Esc(string s) => s.Replace("'", "''");
 
             return $@"
 $pidToWait = {pid}
-$target = '{Esc(targetExe)}'
-$staged = '{Esc(stagedExe)}'
-$bak = '{Esc(bakPath)}'
-$targetDir = '{Esc(targetDir)}'
+$installer = '{Esc(installerPath)}'
+$updatesDir = '{Esc(updatesDir)}'
 $log = '{Esc(logPath)}'
+$installLog = '{Esc(installLogPath)}'
 
 function Write-UpdateLog([string]$msg) {{
     try {{
@@ -447,7 +458,7 @@ function Write-UpdateLog([string]$msg) {{
     }} catch {{}}
 }}
 
-Write-UpdateLog ""Updater started for PID $pidToWait -> $target (minimized={launchMinimized})""
+Write-UpdateLog ""Installer updater started for PID $pidToWait -> $installer (minimized={launchMinimized})""
 
 for ($w = 0; $w -lt 30; $w++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
@@ -464,78 +475,59 @@ if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{
 
 Start-Sleep -Milliseconds 400
 
-if (Test-Path $bak) {{
-    try {{ Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue }} catch {{}}
-}}
-if (Test-Path $target) {{
+if (Test-Path $installer) {{
+    try {{ Unblock-File -Path $installer -ErrorAction SilentlyContinue }} catch {{}}
+    Write-UpdateLog ""Auto-starting installer ({autoSwitch})...""
     try {{
-        Move-Item -Path $target -Destination $bak -Force -ErrorAction Stop
+        $proc = Start-Process -FilePath $installer -ArgumentList @('/SP-', '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '{autoSwitch}', ""/LOG=$installLog"") -WorkingDirectory $updatesDir -Wait -PassThru -ErrorAction Stop
+        Write-UpdateLog ""Installer exited with code $($proc.ExitCode).""
     }} catch {{
-        Write-UpdateLog ""Backup rename failed: $($_.Exception.Message)""
-        try {{ Copy-Item -Path $target -Destination $bak -Force -ErrorAction SilentlyContinue }} catch {{}}
+        Write-UpdateLog ""Installer launch failed: $($_.Exception.Message)""
     }}
-}}
 
-$moved = $false
-for ($i = 0; $i -lt 15; $i++) {{
-    try {{
-        Move-Item -Path $staged -Destination $target -Force -ErrorAction Stop
-        $moved = $true
-        break
-    }} catch {{
-        Write-UpdateLog ""Move attempt $($i + 1) failed: $($_.Exception.Message)""
-        Start-Sleep -Milliseconds 400
-    }}
-}}
-
-if ($moved) {{
-    try {{ Unblock-File -Path $target -ErrorAction SilentlyContinue }} catch {{}}
-    Write-UpdateLog ""Replaced executable cleanly.""
-}} elseif ((Test-Path $bak) -and -not (Test-Path $target)) {{
-    Write-UpdateLog ""Update swap failed; restoring backup.""
-    try {{ Move-Item -Path $bak -Destination $target -Force -ErrorAction SilentlyContinue }} catch {{}}
-}}
-
-if (Test-Path $target) {{
-    try {{
-        Write-UpdateLog ""Launching updated executable...""
-        Start-Process -FilePath $target -WorkingDirectory $targetDir{argsParam} -ErrorAction Stop
-        Write-UpdateLog ""Relaunched via Start-Process.""
-    }} catch {{
-        Write-UpdateLog ""Start-Process failed ($($_.Exception.Message)); trying ProcessStartInfo fallback.""
+    Start-Sleep -Milliseconds 1200
+    if (-not (Get-Process -Name 'WifiAnalyzerHotspot' -ErrorAction SilentlyContinue)) {{
+        $installedDir = $null
         try {{
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $target
-            $psi.WorkingDirectory = $targetDir
-            $psi.UseShellExecute = $true
-            $psi.Arguments = '{rawArgs}'
-            [System.Diagnostics.Process]::Start($psi) | Out-Null
-            Write-UpdateLog ""Relaunched via ProcessStartInfo.""
-        }} catch {{
-            Write-UpdateLog ""Fallback launch failed: $($_.Exception.Message)""
+            $reg = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{InstallerAppIdKey}' -ErrorAction SilentlyContinue
+            if ($reg -and $reg.InstallLocation) {{ $installedDir = $reg.InstallLocation.TrimEnd('\') }}
+        }} catch {{}}
+        if (-not $installedDir) {{ $installedDir = Join-Path $env:LOCALAPPDATA 'Programs\WifiAnalyzerHotspot' }}
+        $installedExe = Join-Path $installedDir 'WifiAnalyzerHotspot.exe'
+        if (Test-Path $installedExe) {{
+            try {{
+                Write-UpdateLog ""Fallback launching installed executable: $installedExe""
+                Start-Process -FilePath $installedExe -WorkingDirectory $installedDir{fallbackArgs} -ErrorAction Stop
+            }} catch {{
+                Write-UpdateLog ""Fallback launch failed: $($_.Exception.Message)""
+            }}
+        }} else {{
+            Write-UpdateLog ""ERROR: Installed executable not found at $installedExe""
         }}
+    }} else {{
+        Write-UpdateLog ""Verified upgraded WifiAnalyzerHotspot.exe is running.""
     }}
 }} else {{
-    Write-UpdateLog ""ERROR: Target executable missing after swap.""
+    Write-UpdateLog ""ERROR: Staged installer missing at $installer""
 }}
 
 try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }} catch {{}}
 ";
         }
 
-        public static (bool launched, string error) LaunchUpdaterAndPrepareRestart(string stagedExePath, bool launchMinimized)
+        public static (bool launched, string error) LaunchUpdaterAndPrepareRestart(string stagedInstallerPath, bool launchMinimized)
         {
-            if (!CanSelfUpdateRunningExecutable(out string? targetExe, out string reason))
+            if (!CanSelfUpdateRunningExecutable(out _, out string reason))
                 return (false, reason);
 
-            if (string.IsNullOrWhiteSpace(stagedExePath) || !File.Exists(stagedExePath))
-                return (false, "Staged update binary is missing.");
+            if (string.IsNullOrWhiteSpace(stagedInstallerPath) || !File.Exists(stagedInstallerPath))
+                return (false, "Staged update installer is missing.");
 
             try
             {
                 Directory.CreateDirectory(UpdatesDirectory);
                 string scriptPath = Path.Combine(UpdatesDirectory, "apply_update.ps1");
-                string script = BuildUpdaterScript(Environment.ProcessId, targetExe!, stagedExePath, launchMinimized);
+                string script = BuildUpdaterScript(Environment.ProcessId, stagedInstallerPath, launchMinimized);
                 File.WriteAllText(scriptPath, script, Encoding.UTF8);
 
                 var psi = new ProcessStartInfo
@@ -552,7 +544,7 @@ try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
             }
             catch (Exception ex)
             {
-                return (false, $"Failed to launch updater helper: {ex.Message}");
+                return (false, $"Failed to launch installer updater: {ex.Message}");
             }
         }
 
@@ -573,7 +565,9 @@ try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
                 {
                     foreach (string f in Directory.GetFiles(UpdatesDirectory))
                     {
-                        if (string.Equals(Path.GetFileName(f), "updater.log", StringComparison.OrdinalIgnoreCase))
+                        string name = Path.GetFileName(f);
+                        if (string.Equals(name, "updater.log", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "install.log", StringComparison.OrdinalIgnoreCase))
                             continue;
                         try { File.Delete(f); } catch { }
                     }

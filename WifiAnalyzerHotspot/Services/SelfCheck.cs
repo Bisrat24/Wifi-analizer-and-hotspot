@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.2", $"Version string must be v1.11.2 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.3", $"Version string must be v1.11.3 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Manifest, XAML, and installer alignment", () =>
@@ -408,31 +408,36 @@ namespace WifiAnalyzerHotspot.Services
                 string issText = System.IO.File.ReadAllText(iss);
                 Expect(issText.Contains($"#define AppVersion \"{version}\""), $"Installer must define AppVersion {version}");
                 Expect(issText.Contains("AppMutex=WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24"), "Installer must declare AppMutex for running-instance detection");
+                Expect(issText.Contains("[Run]") && issText.Contains("ShouldAutoLaunchVisible") && issText.Contains("shellexec"), "Installer must declare auto-launch [Run] hooks with shellexec");
                 if (System.IO.File.Exists(mainXaml))
                     Expect(!System.IO.File.ReadAllText(mainXaml).Contains("v1.10."), "MainWindow.xaml must not contain stale v1.10.x fallback strings");
                 if (System.IO.File.Exists(scXaml))
                     Expect(System.IO.File.ReadAllText(scXaml).Contains($"({ViewModels.MainViewModel.AppVersionString})"), $"SecureConnectWindow.xaml must match {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
-            Check("Updater script builder (unblock, working dir, force-exit guard, log)", () =>
+            Check("Installer updater URL and script builder", () =>
             {
+                string asset = AppUpdateService.BuildInstallerFileName("v1.11.3");
+                Expect(asset == "WifiAnalyzerHotspotSetup_1.11.3.exe", $"Unexpected installer asset name: {asset}");
+                string url = AppUpdateService.BuildInstallerDownloadUrl(asset);
+                Expect(url.EndsWith("/raw/main/WifiAnalyzerHotspotSetup_1.11.3.exe"), $"Unexpected installer URL: {url}");
+
                 string visibleScript = AppUpdateService.BuildUpdaterScript(
                     4242,
-                    @"C:\Program Files\Wifi App\WifiAnalyzerHotspot.exe",
-                    @"C:\Temp\staged.exe",
+                    @"C:\Temp\WifiAnalyzerHotspotSetup_1.11.3.exe",
                     launchMinimized: false);
                 Expect(visibleScript.Contains("Stop-Process -Id $pidToWait -Force"), "Updater script must force-stop hung parent process");
                 Expect(visibleScript.Contains("Unblock-File"), "Updater script must call Unblock-File");
-                Expect(visibleScript.Contains("-WorkingDirectory $targetDir"), "Updater script must preserve WorkingDirectory");
-                Expect(visibleScript.Contains("updater.log"), "Updater script must log to updater.log");
-                Expect(!visibleScript.Contains("--minimized"), "Visible restart script must not pass --minimized");
+                Expect(visibleScript.Contains("'/AUTOUPGRADE'"), "Visible installer script must pass /AUTOUPGRADE");
+                Expect(!visibleScript.Contains("/AUTOUPGRADEMINIMIZED"), "Visible installer script must not pass /AUTOUPGRADEMINIMIZED");
+                Expect(visibleScript.Contains(AppUpdateService.InstallerAppIdKey), "Updater script must include Inno Setup Uninstall registry fallback key");
+                Expect(visibleScript.Contains("updater.log") && visibleScript.Contains("install.log"), "Updater script must log to updater.log and install.log");
 
                 string minScript = AppUpdateService.BuildUpdaterScript(
                     4242,
-                    @"C:\Program Files\Wifi App\WifiAnalyzerHotspot.exe",
-                    @"C:\Temp\staged.exe",
+                    @"C:\Temp\WifiAnalyzerHotspotSetup_1.11.3.exe",
                     launchMinimized: true);
-                Expect(minScript.Contains("--minimized"), "Minimized restart script must pass --minimized");
+                Expect(minScript.Contains("'/AUTOUPGRADEMINIMIZED'") && minScript.Contains("--minimized"), "Minimized installer script must pass /AUTOUPGRADEMINIMIZED and --minimized fallback");
             }, failures);
 
             Check("Updater proxy handler & staged-ready button state", () =>
@@ -467,11 +472,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     var vm = new ViewModels.MainViewModel
                     {
-                        LatestAvailableVersion = "v1.11.2",
+                        LatestAvailableVersion = "v1.11.3",
                         IsUpdateAvailable = true
                     };
                     Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
-                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.2");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.3");
                     Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
                 }
                 finally

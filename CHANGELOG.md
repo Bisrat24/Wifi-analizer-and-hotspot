@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.11.3] - 2026-12-03
+
+### Changed
+- **Installer-Based Self-Updater & Auto-Launch (`AppUpdateService.cs`, `installer/WifiAnalyzerHotspot.iss`):**
+  - Switched `AppUpdateService.DownloadAndVerifyAsync` to download **only** the versioned Inno Setup installer (`WifiAnalyzerHotspotSetup_<X.Y.Z>.exe`) from GitHub `origin/main` instead of the full 27.8 MB executable, verified by Windows PE header, size, Git blob SHA-1, and `FileVersionInfo`, cleaning any older staged `.exe` installers before downloading.
+  - Updated `LaunchUpdaterAndPrepareRestart` / `BuildUpdaterScript` to wait cleanly for the exiting process (with 15s force-exit guard and mutex handoff), unblock the downloaded installer, and auto-launch `WifiAnalyzerHotspotSetup_<ver>.exe /SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /AUTOUPGRADE` (or `/AUTOUPGRADEMINIMIZED`) with logging to `updates\updater.log` and `updates\install.log` plus registry-guided fallback launch verification.
+  - Added Inno Setup `[Run]` and `[Code]` rules (`postinstall skipifsilent shellexec` for interactive installs + `/AUTOUPGRADE` / `/AUTOUPGRADEMINIMIZED` with `shellexec` for silent upgrades) so upgrading ALWAYS starts the new `WifiAnalyzerHotspot.exe` version cleanly.
+
+---
+
 ## [v1.11.2] - 2026-12-03
 
 ### Changed

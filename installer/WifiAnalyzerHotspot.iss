@@ -1,4 +1,4 @@
-#define AppVersion "1.11.2"
+#define AppVersion "1.11.3"
 #define AppName "WiFi Analyzer & Hotspot Pro"
 #define ExeName "WifiAnalyzerHotspot.exe"
 
@@ -31,3 +31,34 @@ Source: "..\{#ExeName}"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#ExeName}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\{#ExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\{#ExeName}"; Parameters: "--minimized"; Flags: nowait shellexec; Check: ShouldAutoLaunchMinimized
+Filename: "{app}\{#ExeName}"; Flags: nowait shellexec; Check: ShouldAutoLaunchVisible
+
+[Code]
+function HasParamSwitch(const SwitchName: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), SwitchName) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShouldAutoLaunchMinimized: Boolean;
+begin
+  Result := HasParamSwitch('/AUTOUPGRADEMINIMIZED');
+end;
+
+function ShouldAutoLaunchVisible: Boolean;
+begin
+  Result := HasParamSwitch('/AUTOUPGRADE') and not HasParamSwitch('/AUTOUPGRADEMINIMIZED');
+end;
