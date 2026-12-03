@@ -225,16 +225,7 @@ namespace WifiAnalyzerHotspot
             }
             catch { }
 
-            try
-            {
-                if (_ownsInstanceMutex)
-                {
-                    _singleInstanceMutex?.ReleaseMutex();
-                }
-                _singleInstanceMutex?.Dispose();
-                _singleInstanceMutex = null;
-            }
-            catch { }
+            ReleaseSingleInstanceMutex();
 
             try
             {
@@ -261,6 +252,21 @@ namespace WifiAnalyzerHotspot
             catch { }
         }
 
+        private static void ReleaseSingleInstanceMutex()
+        {
+            try
+            {
+                if (_ownsInstanceMutex)
+                {
+                    _singleInstanceMutex?.ReleaseMutex();
+                    _ownsInstanceMutex = false;
+                }
+                _singleInstanceMutex?.Dispose();
+                _singleInstanceMutex = null;
+            }
+            catch { }
+        }
+
         public static void ShutdownForUpdate()
         {
             try
@@ -272,6 +278,7 @@ namespace WifiAnalyzerHotspot
                 Current?.Shutdown();
             }
             catch { }
+            ReleaseSingleInstanceMutex();
         }
 
         private static int _dispatcherExCount = 0;

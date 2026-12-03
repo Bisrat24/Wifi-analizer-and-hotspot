@@ -392,7 +392,28 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.1", $"Version string must be v1.10.1 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.2", $"Version string must be v1.10.2 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Updater script builder (unblock, working dir, force-exit guard, log)", () =>
+            {
+                string visibleScript = AppUpdateService.BuildUpdaterScript(
+                    4242,
+                    @"C:\Program Files\Wifi App\WifiAnalyzerHotspot.exe",
+                    @"C:\Temp\staged.exe",
+                    launchMinimized: false);
+                Expect(visibleScript.Contains("Stop-Process -Id $pidToWait -Force"), "Updater script must force-stop hung parent process");
+                Expect(visibleScript.Contains("Unblock-File"), "Updater script must call Unblock-File");
+                Expect(visibleScript.Contains("-WorkingDirectory $targetDir"), "Updater script must preserve WorkingDirectory");
+                Expect(visibleScript.Contains("updater.log"), "Updater script must log to updater.log");
+                Expect(!visibleScript.Contains("--minimized"), "Visible restart script must not pass --minimized");
+
+                string minScript = AppUpdateService.BuildUpdaterScript(
+                    4242,
+                    @"C:\Program Files\Wifi App\WifiAnalyzerHotspot.exe",
+                    @"C:\Temp\staged.exe",
+                    launchMinimized: true);
+                Expect(minScript.Contains("--minimized"), "Minimized restart script must pass --minimized");
             }, failures);
 
             Check("Updater proxy handler & staged-ready button state", () =>

@@ -422,6 +422,107 @@ namespace WifiAnalyzerHotspot.Services
             return true;
         }
 
+        internal static string BuildUpdaterScript(int pid, string targetExe, string stagedExe, bool launchMinimized)
+        {
+            string bakPath = targetExe + ".bak";
+            string targetDir = Path.GetDirectoryName(targetExe) ?? AppContext.BaseDirectory;
+            string logPath = Path.Combine(UpdatesDirectory, "updater.log");
+            string argsParam = launchMinimized ? " -ArgumentList '--minimized'" : string.Empty;
+            string rawArgs = launchMinimized ? "--minimized" : string.Empty;
+
+            static string Esc(string s) => s.Replace("'", "''");
+
+            return $@"
+$pidToWait = {pid}
+$target = '{Esc(targetExe)}'
+$staged = '{Esc(stagedExe)}'
+$bak = '{Esc(bakPath)}'
+$targetDir = '{Esc(targetDir)}'
+$log = '{Esc(logPath)}'
+
+function Write-UpdateLog([string]$msg) {{
+    try {{
+        $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        Add-Content -Path $log -Value ""[$ts] $msg"" -Encoding UTF8 -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
+
+Write-UpdateLog ""Updater started for PID $pidToWait -> $target (minimized={launchMinimized})""
+
+for ($w = 0; $w -lt 30; $w++) {{
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+}}
+if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{
+    Write-UpdateLog ""PID $pidToWait still alive after 15s; forcing exit.""
+    try {{ Stop-Process -Id $pidToWait -Force -ErrorAction SilentlyContinue }} catch {{}}
+    for ($w = 0; $w -lt 10; $w++) {{
+        if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+        Start-Sleep -Milliseconds 300
+    }}
+}}
+
+Start-Sleep -Milliseconds 400
+
+if (Test-Path $bak) {{
+    try {{ Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue }} catch {{}}
+}}
+if (Test-Path $target) {{
+    try {{
+        Move-Item -Path $target -Destination $bak -Force -ErrorAction Stop
+    }} catch {{
+        Write-UpdateLog ""Backup rename failed: $($_.Exception.Message)""
+        try {{ Copy-Item -Path $target -Destination $bak -Force -ErrorAction SilentlyContinue }} catch {{}}
+    }}
+}}
+
+$moved = $false
+for ($i = 0; $i -lt 15; $i++) {{
+    try {{
+        Move-Item -Path $staged -Destination $target -Force -ErrorAction Stop
+        $moved = $true
+        break
+    }} catch {{
+        Write-UpdateLog ""Move attempt $($i + 1) failed: $($_.Exception.Message)""
+        Start-Sleep -Milliseconds 400
+    }}
+}}
+
+if ($moved) {{
+    try {{ Unblock-File -Path $target -ErrorAction SilentlyContinue }} catch {{}}
+    Write-UpdateLog ""Replaced executable cleanly.""
+}} elseif ((Test-Path $bak) -and -not (Test-Path $target)) {{
+    Write-UpdateLog ""Update swap failed; restoring backup.""
+    try {{ Move-Item -Path $bak -Destination $target -Force -ErrorAction SilentlyContinue }} catch {{}}
+}}
+
+if (Test-Path $target) {{
+    try {{
+        Write-UpdateLog ""Launching updated executable...""
+        Start-Process -FilePath $target -WorkingDirectory $targetDir{argsParam} -ErrorAction Stop
+        Write-UpdateLog ""Relaunched via Start-Process.""
+    }} catch {{
+        Write-UpdateLog ""Start-Process failed ($($_.Exception.Message)); trying ProcessStartInfo fallback.""
+        try {{
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $target
+            $psi.WorkingDirectory = $targetDir
+            $psi.UseShellExecute = $true
+            $psi.Arguments = '{rawArgs}'
+            [System.Diagnostics.Process]::Start($psi) | Out-Null
+            Write-UpdateLog ""Relaunched via ProcessStartInfo.""
+        }} catch {{
+            Write-UpdateLog ""Fallback launch failed: $($_.Exception.Message)""
+        }}
+    }}
+}} else {{
+    Write-UpdateLog ""ERROR: Target executable missing after swap.""
+}}
+
+try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }} catch {{}}
+";
+        }
+
         public static (bool launched, string error) LaunchUpdaterAndPrepareRestart(string stagedExePath, bool launchMinimized)
         {
             if (!CanSelfUpdateRunningExecutable(out string? targetExe, out string reason))
@@ -434,51 +535,17 @@ namespace WifiAnalyzerHotspot.Services
             {
                 Directory.CreateDirectory(UpdatesDirectory);
                 string scriptPath = Path.Combine(UpdatesDirectory, "apply_update.ps1");
-                int pid = Environment.ProcessId;
-                string bakPath = targetExe! + ".bak";
-                string argsLine = launchMinimized ? " -ArgumentList '--minimized'" : string.Empty;
-
-                static string Esc(string s) => s.Replace("'", "''");
-
-                string script = $@"
-$pidToWait = {pid}
-$target = '{Esc(targetExe!)}'
-$staged = '{Esc(stagedExePath)}'
-$bak = '{Esc(bakPath)}'
-try {{ Wait-Process -Id $pidToWait -Timeout 12 -ErrorAction SilentlyContinue }} catch {{}}
-Start-Sleep -Milliseconds 600
-try {{ if (Test-Path $target) {{ Copy-Item -Path $target -Destination $bak -Force -ErrorAction SilentlyContinue }} }} catch {{}}
-$moved = $false
-for ($i = 0; $i -lt 12; $i++) {{
-    try {{
-        Move-Item -Path $staged -Destination $target -Force -ErrorAction Stop
-        $moved = $true
-        break
-    }} catch {{
-        Start-Sleep -Milliseconds 400
-    }}
-}}
-if (-not $moved -and (Test-Path $bak) -and -not (Test-Path $target)) {{
-    try {{ Move-Item -Path $bak -Destination $target -Force -ErrorAction SilentlyContinue }} catch {{}}
-}}
-if (Test-Path $target) {{
-    Start-Process -FilePath $target{argsLine}
-}}
-try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }} catch {{}}
-";
+                string script = BuildUpdaterScript(Environment.ProcessId, targetExe!, stagedExePath, launchMinimized);
                 File.WriteAllText(scriptPath, script, Encoding.UTF8);
 
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+                    WorkingDirectory = UpdatesDirectory,
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
                 };
-                psi.ArgumentList.Add("-NoProfile");
-                psi.ArgumentList.Add("-ExecutionPolicy");
-                psi.ArgumentList.Add("Bypass");
-                psi.ArgumentList.Add("-File");
-                psi.ArgumentList.Add(scriptPath);
 
                 Process.Start(psi);
                 return (true, string.Empty);
@@ -506,6 +573,8 @@ try {{ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
                 {
                     foreach (string f in Directory.GetFiles(UpdatesDirectory))
                     {
+                        if (string.Equals(Path.GetFileName(f), "updater.log", StringComparison.OrdinalIgnoreCase))
+                            continue;
                         try { File.Delete(f); } catch { }
                     }
                 }

@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.10.2] - 2026-12-03
+
+### Fixed
+- **Self-Update Restart Reliability (`AppUpdateService.cs`, `App.xaml.cs`, `MainViewModel.cs`):**
+  - Released `_singleInstanceMutex` cleanly via `ReleaseSingleInstanceMutex()` inside `App.ShutdownForUpdate()` before the old process finishes disposing, preventing single-instance mutex collisions when the newly swapped binary launches.
+  - Detached `apply_update.ps1` via `UseShellExecute = true` + `WindowStyle = ProcessWindowStyle.Hidden` + explicit `WorkingDirectory` instead of child-bound `UseShellExecute = false`, added a 15s wait + `Stop-Process -Force` safety guard against hung shutdown hooks, renamed `$target` to `.bak` before swapping, unblocked the downloaded binary (`Unblock-File`), set explicit `-WorkingDirectory` + `ProcessStartInfo` fallback on relaunch, and logged execution to `updates\updater.log` (preserved across `CleanupOldUpdateArtifacts()`).
+  - Ensured manual update clicks (`isManual == true`) always relaunch visibly in the foreground instead of silently inheriting `--minimized`, while keeping tray minimization only for background automatic updates.
+  - Added `SelfCheck` assertions covering `AppUpdateService.BuildUpdaterScript` (force-exit guard, `Unblock-File`, `WorkingDirectory`, `updater.log`, and `--minimized` gating) and `v1.10.2` consistency.
+
+---
+
 ## [v1.10.1] - 2026-12-03
 
 ### Fixed

@@ -89,7 +89,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.10.1";
+        public const string AppVersionString = "v1.10.2";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -4750,7 +4750,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     }
                 }
 
-                bool relaunchMinimized = App.IsStartMinimized || (Application.Current?.MainWindow?.IsVisible == false);
+                bool relaunchMinimized = !isManual && (App.IsStartMinimized || (Application.Current?.MainWindow?.IsVisible == false));
                 UpdateStatusMessage = $"Applying {targetVersion} and restarting...";
                 var (launched, err) = AppUpdateService.LaunchUpdaterAndPrepareRestart(stagedPath, relaunchMinimized);
                 if (!launched)

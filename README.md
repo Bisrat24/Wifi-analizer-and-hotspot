@@ -1,6 +1,13 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.10.1)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.10.2)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.10.2: Reliable Self-Update App Restart
+
+- **Detached Updater & Mutex Hand-Off (`AppUpdateService`, `App`, `MainViewModel`):**
+  - Released the single-instance mutex inside `ShutdownForUpdate()`, detached `apply_update.ps1` with `UseShellExecute = true`, added a 15-second force-exit guard for slow shutdowns, renamed the running executable cleanly via `.bak`, called `Unblock-File` + explicit `-WorkingDirectory` on launch, logged updates to `%LOCALAPPDATA%\WifiAnalyzerHotspot\updates\updater.log`, and guaranteed manual updates always restart visibly.
 
 ---
 
