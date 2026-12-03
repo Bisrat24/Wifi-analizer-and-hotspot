@@ -1,9 +1,10 @@
-#define AppVersion "1.11.0"
+#define AppVersion "1.11.1"
 #define AppName "WiFi Analyzer & Hotspot Pro"
 #define ExeName "WifiAnalyzerHotspot.exe"
 
 [Setup]
 AppId={{7A8E5F4C-9B2D-4E6A-8C31-5D0F1B2A3E44}
+AppMutex=WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}

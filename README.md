@@ -1,6 +1,15 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.11.0)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.11.1)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.11.1: Installer Mutex Guard & Dynamic Mini-Window Version
+
+- **Dynamic XAML Version Binding (`SecureConnectWindow.xaml`, `MainWindow.xaml`):**
+  - Bound the Secure Connect mini-window title bar directly to `AppVersion` and synced all XAML `FallbackValue` labels to `v1.11.1`.
+- **Installer Upgrade Guard & Dynamic Output (`installer/WifiAnalyzerHotspot.iss`, `build_installer.cmd`):**
+  - Declared `AppMutex=WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24` in Inno Setup so installs/uninstalls detect elevated running tray instances cleanly, and made `build_installer.cmd` parse `AppVersion` dynamically from `.iss`.
 
 ---
 
@@ -364,7 +373,7 @@ A native Windows desktop application with standalone executable (`.exe`) for ana
 ## 🚀 Quick Launch & Performance
 
 You can run the app immediately by double-clicking:
-- **`WifiAnalyzerHotspotSetup_1.11.0.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
+- **`WifiAnalyzerHotspotSetup_1.11.1.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
 - **`WifiAnalyzerHotspot.exe`** (located right in the root directory: `c:\Users\Bisrat\Documents\APPS\Wifi analizer and hotspot\WifiAnalyzerHotspot.exe`)
 - Or **`Launch.bat`** (instant zero-delay launch with native ADS Mark-of-the-Web check)
 - Or build/publish anytime with **`publish.cmd`** (one-click single-file win-x64 ReadyToRun compilation to `dist\` with polled graceful shutdown and error-checked staging)

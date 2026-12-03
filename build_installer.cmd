@@ -24,8 +24,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "APP_VER="
+for /f "tokens=3 delims= " %%V in ('findstr /b /c:"#define AppVersion " "%~dp0installer\WifiAnalyzerHotspot.iss"') do set "APP_VER=%%~V"
+
 echo.
 echo ========================================================
-echo   Installer: %~dp0WifiAnalyzerHotspotSetup_1.11.0.exe
+echo   Installer: %~dp0WifiAnalyzerHotspotSetup_%APP_VER%.exe
 echo ========================================================
 exit /b 0

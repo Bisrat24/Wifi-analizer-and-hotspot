@@ -392,18 +392,26 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.0", $"Version string must be v1.11.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.1", $"Version string must be v1.11.1 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
-            Check("Manifest and installer version alignment", () =>
+            Check("Manifest, XAML, and installer alignment", () =>
             {
                 string version = ViewModels.MainViewModel.AppVersionString.TrimStart('v', 'V');
                 string root = AppContext.BaseDirectory;
                 string manifest = System.IO.Path.Combine(root, "WifiAnalyzerHotspot", "app.manifest");
                 string iss = System.IO.Path.Combine(root, "installer", "WifiAnalyzerHotspot.iss");
+                string mainXaml = System.IO.Path.Combine(root, "WifiAnalyzerHotspot", "MainWindow.xaml");
+                string scXaml = System.IO.Path.Combine(root, "WifiAnalyzerHotspot", "SecureConnectWindow.xaml");
                 if (!System.IO.File.Exists(manifest) || !System.IO.File.Exists(iss)) return;
                 Expect(System.IO.File.ReadAllText(manifest).Contains($"version=\"{version}.0\""), $"app.manifest must declare version {version}.0");
-                Expect(System.IO.File.ReadAllText(iss).Contains($"#define AppVersion \"{version}\""), $"Installer must define AppVersion {version}");
+                string issText = System.IO.File.ReadAllText(iss);
+                Expect(issText.Contains($"#define AppVersion \"{version}\""), $"Installer must define AppVersion {version}");
+                Expect(issText.Contains("AppMutex=WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24"), "Installer must declare AppMutex for running-instance detection");
+                if (System.IO.File.Exists(mainXaml))
+                    Expect(!System.IO.File.ReadAllText(mainXaml).Contains("v1.10."), "MainWindow.xaml must not contain stale v1.10.x fallback strings");
+                if (System.IO.File.Exists(scXaml))
+                    Expect(System.IO.File.ReadAllText(scXaml).Contains($"({ViewModels.MainViewModel.AppVersionString})"), $"SecureConnectWindow.xaml must match {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Updater script builder (unblock, working dir, force-exit guard, log)", () =>
@@ -459,11 +467,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     var vm = new ViewModels.MainViewModel
                     {
-                        LatestAvailableVersion = "v1.11.0",
+                        LatestAvailableVersion = "v1.11.1",
                         IsUpdateAvailable = true
                     };
                     Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
-                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.0");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.1");
                     Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
                 }
                 finally

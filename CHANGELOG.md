@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.11.1] - 2026-12-03
+
+### Fixed
+- **XAML Version Binding & Stale Fallback Strings (`SecureConnectWindow.xaml`, `MainWindow.xaml`):**
+  - Bound `SecureConnectWindow.Title` dynamically to `{Binding AppVersion}` via `StringFormat` so the Secure Connect mini-window never displays a stale hardcoded version, and updated all `MainWindow.xaml` / `SecureConnectWindow.xaml` fallback values from `v1.10.2` to `v1.11.1`.
+- **Installer Running-Instance Detection & Build Script Sync (`installer/WifiAnalyzerHotspot.iss`, `build_installer.cmd`, `SelfCheck.cs`):**
+  - Added `AppMutex=WifiAnalyzerHotspot_SingleInstance_Mutex_Bisrat24` to `installer/WifiAnalyzerHotspot.iss` so upgrades and uninstalls detect a running or tray-minimized elevated app before writing `{app}\WifiAnalyzerHotspot.exe`.
+  - Updated `build_installer.cmd` to read `AppVersion` directly from `installer/WifiAnalyzerHotspot.iss` instead of hardcoding `1.11.0`, and extended `SelfCheck` assertions to verify `AppMutex` and XAML version alignment.
+
+---
+
 ## [v1.11.0] - 2026-12-03
 
 ### Added
