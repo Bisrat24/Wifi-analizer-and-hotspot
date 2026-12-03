@@ -364,6 +364,7 @@ A native Windows desktop application with standalone executable (`.exe`) for ana
 ## 🚀 Quick Launch & Performance
 
 You can run the app immediately by double-clicking:
+- **`WifiAnalyzerHotspotSetup_1.11.0.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
 - **`WifiAnalyzerHotspot.exe`** (located right in the root directory: `c:\Users\Bisrat\Documents\APPS\Wifi analizer and hotspot\WifiAnalyzerHotspot.exe`)
 - Or **`Launch.bat`** (instant zero-delay launch with native ADS Mark-of-the-Web check)
 - Or build/publish anytime with **`publish.cmd`** (one-click single-file win-x64 ReadyToRun compilation to `dist\` with polled graceful shutdown and error-checked staging)
