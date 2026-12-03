@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.10.1] - 2026-12-03
+
+### Fixed
+- **Updater Proxy Support, Integrity & Writeability Checks (`AppUpdateService.cs`):**
+  - Wired `AppSettingsModel` manual/system proxy configuration (`CreateHttpHandler`) into all GitHub update checks and binary downloads instead of bypassing configured proxies.
+  - Replaced silent `catch` swallowing around the GitHub Git Trees API checksum lookup with explicit error reporting (`Could not verify GitHub release checksum`), surfaced clearer two-commit push-lag messaging when `.csproj` leads `WifiAnalyzerHotspot.exe`, and added an executable folder writeability check inside `CanSelfUpdateRunningExecutable` before downloading.
+- **Tray Restart Visibility, Deferred Auto-Install & Reactivity (`MainViewModel.cs`, `MainWindow.xaml.cs`):**
+  - Preserved actual window hidden/tray visibility across automatic self-update restarts (`Application.Current?.MainWindow?.IsVisible == false`) instead of relying solely on initial launch flags.
+  - Completed deferred automatic updates automatically (`TryApplyDeferredAutoUpdate`) as soon as active Hotspot or Speed Test sessions become idle, and reacted immediately in `SaveSettingsCommand` when enabling auto-check or automatic install mode.
+  - Auto-scrolled Settings Modal directly to `ApplicationUpdatesSection` when opening updates from the Sidebar badge, Banner button, or tray menu.
+
+### Added
+- **Tray Update Menu & Staged Labels (`TrayIconManager.cs`, `MainWindow.xaml`):**
+  - Added `"⬆ Check for Updates"` to the system tray context menu, tray balloon notifications when updates are detected while minimized, dynamic `"Restart & Install"` labels for staged binaries, and `SelfCheck` assertions for proxy handler construction and staged state.
+
+---
+
 ## [v1.10.0] - 2026-12-03
 
 ### Added

@@ -1,6 +1,15 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.10.0)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.10.1)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.10.1: Updater Proxy, Deferred Auto-Install & Tray Polish
+
+- **Updater Proxy & Safety Hardening (`AppUpdateService`):**
+  - Honored configured Manual/System HTTP proxies & credentials during GitHub update checks/downloads, probed install directory writeability before downloading, and tightened Git Trees checksum & publish-lag error reporting.
+- **Tray Integration & Deferred Automatic Install (`MainViewModel`, `TrayIconManager`, `MainWindow.xaml`):**
+  - Preserved minimized-to-tray visibility on self-update restarts, completed deferred automatic updates automatically once Hotspot/SpeedTest sessions become idle, added tray `"⬆ Check for Updates"` + balloon alerts, auto-scrolled Settings directly to **Section 5: Application Updates**, and switched button text to `"Restart & Install"` when verified & staged.
 
 ---
 

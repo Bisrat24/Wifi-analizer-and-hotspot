@@ -86,11 +86,37 @@ namespace WifiAnalyzerHotspot
                         vm.ToggleHotspotCommand.Execute(null);
                     }
                 };
+                _trayManager.OnCheckForUpdatesRequested += () =>
+                {
+                    if (DataContext is ViewModels.MainViewModel vm)
+                    {
+                        RestoreWindow();
+                        vm.OpenUpdatesSettingsCommand.Execute(null);
+                        vm.CheckForUpdatesCommand.Execute(null);
+                    }
+                };
                 _trayManager.OnExitRequested += ShutdownApp;
 
                 if (DataContext is ViewModels.MainViewModel loadedVm)
                 {
                     _trayManager.UpdateStatus(loadedVm.Hotspot.IsRunning, loadedVm.Hotspot.ClientCount);
+                    loadedVm.OnTrayUpdateAlert += (title, message) =>
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!IsVisible)
+                            {
+                                _trayManager?.ShowNotification(title, message);
+                            }
+                        });
+                    };
+                    loadedVm.OnScrollToUpdatesRequested += () =>
+                    {
+                        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+                        {
+                            ApplicationUpdatesSection?.BringIntoView();
+                        }));
+                    };
                     loadedVm.Hotspot.PropertyChanged += (hs, he) =>
                     {
                         if (he.PropertyName == nameof(Models.HotspotModel.State) ||

@@ -89,7 +89,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.10.0";
+        public const string AppVersionString = "v1.10.1";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -118,10 +118,42 @@ namespace WifiAnalyzerHotspot.ViewModels
 
         public bool CanCheckForUpdates => !_isCheckingForUpdates && !_isUpdating;
 
+        public event Action<string, string>? OnTrayUpdateAlert;
+        public event Action? OnScrollToUpdatesRequested;
+
+        public bool IsUpdateStagedReady =>
+            _isUpdateAvailable &&
+            !string.IsNullOrWhiteSpace(_stagedUpdatePath) &&
+            string.Equals(_stagedUpdateVersion, _latestAvailableVersion, StringComparison.OrdinalIgnoreCase) &&
+            System.IO.File.Exists(_stagedUpdatePath);
+
+        public string UpdateInstallButtonText => IsUpdateStagedReady ? "Restart & Install" : "Update Now";
+        public string SettingsUpdateInstallButtonText => IsUpdateStagedReady ? "Restart & Install Update" : "Download & Install Update";
+
+        public void SetStagedUpdateForTesting(string path, string version)
+        {
+            _stagedUpdatePath = path ?? string.Empty;
+            _stagedUpdateVersion = version ?? string.Empty;
+            NotifyUpdateButtonsChanged();
+        }
+
+        private void NotifyUpdateButtonsChanged()
+        {
+            OnPropertyChanged(nameof(IsUpdateStagedReady));
+            OnPropertyChanged(nameof(UpdateInstallButtonText));
+            OnPropertyChanged(nameof(SettingsUpdateInstallButtonText));
+        }
+
         public bool IsUpdateAvailable
         {
             get => _isUpdateAvailable;
-            set { _isUpdateAvailable = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanInstallUpdate)); }
+            set
+            {
+                _isUpdateAvailable = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(CanInstallUpdate));
+                NotifyUpdateButtonsChanged();
+            }
         }
 
         public bool IsUpdateBannerVisible
@@ -1345,7 +1377,19 @@ namespace WifiAnalyzerHotspot.ViewModels
                         SecureConnect.HotspotActiveNotice = Hotspot.IsRunning
                             ? "Hotspot is active: switching Wi-Fi networks will briefly interrupt connected hotspot clients."
                             : string.Empty;
+                        if (!Hotspot.IsRunning)
+                        {
+                            TryApplyDeferredAutoUpdate();
+                        }
                     });
+                }
+            };
+
+            SpeedMetrics.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(SpeedMetrics.IsTesting) && !SpeedMetrics.IsTesting)
+                {
+                    Dispatch(TryApplyDeferredAutoUpdate);
                 }
             };
 
@@ -1851,6 +1895,9 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             SaveSettingsCommand = new RelayCommand(() =>
             {
+                bool wasAutoCheck = settingsModalBackup?.AutoCheckForUpdates ?? Settings.AutoCheckForUpdates;
+                bool wasAutoInstall = settingsModalBackup?.IsAutoInstallUpdates ?? Settings.IsAutoInstallUpdates;
+
                 Settings.StartupStatusMessage = "Applying network and startup settings...";
                 _settingsService.SaveSettings(Settings, (ok, msg) =>
                 {
@@ -1863,6 +1910,15 @@ namespace WifiAnalyzerHotspot.ViewModels
                 ConnectionStabilizerService.NotifyNetworkSettingsChanged();
                 settingsModalBackup = Settings.CloneModalSettings();
                 Settings.DnsStatusMessage = "✓ Settings successfully saved and network conditions applied!";
+
+                if (Settings.AutoCheckForUpdates && !wasAutoCheck)
+                {
+                    _ = CheckForUpdatesInternalAsync(isManual: false);
+                }
+                else if (Settings.IsAutoInstallUpdates && !wasAutoInstall && IsUpdateAvailable)
+                {
+                    _ = InstallUpdateInternalAsync(isManual: false);
+                }
             });
 
             ResetSettingsCommand = new RelayCommand(() =>
@@ -1904,6 +1960,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                     settingsModalBackup = Settings.CloneModalSettings();
                     IsSettingsOpen = true;
                 }
+                OnScrollToUpdatesRequested?.Invoke();
             });
 
             TestDohCommand = new RelayCommand(async () =>
@@ -4538,6 +4595,15 @@ namespace WifiAnalyzerHotspot.ViewModels
         private bool IsBusyForAutoUpdateRestart() =>
             Hotspot.IsRunning || SpeedMetrics.IsTesting || SecureConnect.IsConnecting;
 
+        private void TryApplyDeferredAutoUpdate()
+        {
+            if (_isDisposed || !Settings.IsAutoInstallUpdates || !IsUpdateStagedReady || IsUpdating) return;
+            if (!IsBusyForAutoUpdateRestart())
+            {
+                _ = InstallUpdateInternalAsync(isManual: false);
+            }
+        }
+
         public async Task CheckForUpdatesInternalAsync(bool isManual)
         {
             if (IsCheckingForUpdates || IsUpdating) return;
@@ -4547,7 +4613,7 @@ namespace WifiAnalyzerHotspot.ViewModels
 
             try
             {
-                var res = await AppUpdateService.CheckForUpdateAsync(AppVersionString);
+                var res = await AppUpdateService.CheckForUpdateAsync(AppVersionString, Settings);
                 _settings.LastUpdateCheckUtc = DateTime.UtcNow;
                 OnPropertyChanged(nameof(LastUpdateCheckText));
                 if (isManual) _settingsService.SaveSettings(_settings);
@@ -4563,13 +4629,25 @@ namespace WifiAnalyzerHotspot.ViewModels
 
                 if (res.IsUpdateAvailable)
                 {
-                    IsUpdateAvailable = true;
+                    bool newlyDetected = !IsUpdateAvailable ||
+                                         !string.Equals(LatestAvailableVersion, res.LatestVersion, StringComparison.OrdinalIgnoreCase);
+
                     LatestAvailableVersion = res.LatestVersion;
+                    IsUpdateAvailable = true;
                     UpdateReleaseNotes = string.IsNullOrWhiteSpace(res.ReleaseNotes)
                         ? $"New release {res.LatestVersion} is published on GitHub (main)."
                         : res.ReleaseNotes;
-                    UpdateStatusMessage = $"⬆ Update available: {res.LatestVersion} (installed: {AppVersionString})";
+                    UpdateStatusMessage = IsUpdateStagedReady
+                        ? $"✓ {res.LatestVersion} downloaded & verified — click 'Restart & Install' when ready."
+                        : $"⬆ Update available: {res.LatestVersion} (installed: {AppVersionString})";
                     IsUpdateBannerVisible = true;
+
+                    if (newlyDetected && !Settings.IsAutoInstallUpdates)
+                    {
+                        OnTrayUpdateAlert?.Invoke(
+                            $"Update Available ({res.LatestVersion})",
+                            "Open Wi-Fi Analyzer & Hotspot Pro to review release notes and install.");
+                    }
 
                     if (Settings.IsAutoInstallUpdates)
                     {
@@ -4629,7 +4707,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                         UpdateStatusMessage = $"Downloading {targetVersion} from GitHub... {pct}%";
                     });
 
-                    var dl = await AppUpdateService.DownloadAndVerifyAsync(targetVersion, progress, token);
+                    var dl = await AppUpdateService.DownloadAndVerifyAsync(targetVersion, progress, Settings, token);
                     if (!dl.Success)
                     {
                         UpdateStatusMessage = $"⚠ {dl.ErrorMessage}";
@@ -4639,14 +4717,18 @@ namespace WifiAnalyzerHotspot.ViewModels
                     stagedPath = dl.StagedFilePath;
                     _stagedUpdatePath = stagedPath;
                     _stagedUpdateVersion = targetVersion;
+                    NotifyUpdateButtonsChanged();
                 }
 
                 // Defer automatic restart when Hotspot / Speed Test / Wi-Fi connect is active so clients are never dropped unexpectedly.
                 if (!isManual && IsBusyForAutoUpdateRestart())
                 {
                     UpdateDownloadProgress = 100;
-                    UpdateStatusMessage = $"✓ {targetVersion} downloaded & verified — click 'Update Now' when Hotspot/test is idle.";
+                    UpdateStatusMessage = $"✓ {targetVersion} downloaded & verified — click 'Restart & Install' when Hotspot/test is idle.";
                     IsUpdateBannerVisible = true;
+                    OnTrayUpdateAlert?.Invoke(
+                        $"Update {targetVersion} Ready",
+                        "Staged and verified — will install automatically once Hotspot/tests finish.");
                     return;
                 }
 
@@ -4663,13 +4745,14 @@ namespace WifiAnalyzerHotspot.ViewModels
 
                     if (IsBusyForAutoUpdateRestart())
                     {
-                        UpdateStatusMessage = $"✓ {targetVersion} ready — click 'Update Now' when Hotspot is idle.";
+                        UpdateStatusMessage = $"✓ {targetVersion} ready — click 'Restart & Install' when Hotspot is idle.";
                         return;
                     }
                 }
 
+                bool relaunchMinimized = App.IsStartMinimized || (Application.Current?.MainWindow?.IsVisible == false);
                 UpdateStatusMessage = $"Applying {targetVersion} and restarting...";
-                var (launched, err) = AppUpdateService.LaunchUpdaterAndPrepareRestart(stagedPath, App.IsStartMinimized);
+                var (launched, err) = AppUpdateService.LaunchUpdaterAndPrepareRestart(stagedPath, relaunchMinimized);
                 if (!launched)
                 {
                     UpdateStatusMessage = $"⚠ {err}";

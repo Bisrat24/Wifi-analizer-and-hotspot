@@ -392,7 +392,52 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.0", $"Version string must be v1.10.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.1", $"Version string must be v1.10.1 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Updater proxy handler & staged-ready button state", () =>
+            {
+                var manualSettings = new Models.AppSettingsModel
+                {
+                    IsProxyEnabled = true,
+                    ProxyType = "Manual Proxy",
+                    ProxyHost = "127.0.0.1",
+                    ProxyPort = 8888,
+                    ProxyBypassLocal = true,
+                    ProxyUsername = "alice",
+                    ProxyPassword = "secret"
+                };
+                using var handler = AppUpdateService.CreateHttpHandler(manualSettings);
+                Expect(handler.Proxy is System.Net.WebProxy wp &&
+                       wp.Address?.Host == "127.0.0.1" &&
+                       wp.Address?.Port == 8888 &&
+                       wp.Credentials is System.Net.NetworkCredential nc &&
+                       nc.UserName == "alice",
+                    "Manual proxy settings must populate HttpClientHandler.Proxy and credentials");
+
+                using var sysHandler = AppUpdateService.CreateHttpHandler(new Models.AppSettingsModel
+                {
+                    IsProxyEnabled = true,
+                    ProxyType = "System Proxy"
+                });
+                Expect(sysHandler.Proxy != null, "System proxy mode must configure handler.Proxy");
+
+                string tmpStage = System.IO.Path.GetTempFileName();
+                try
+                {
+                    var vm = new ViewModels.MainViewModel
+                    {
+                        LatestAvailableVersion = "v1.10.2",
+                        IsUpdateAvailable = true
+                    };
+                    Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.10.2");
+                    Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
+                }
+                finally
+                {
+                    try { System.IO.File.Delete(tmpStage); } catch { }
+                }
             }, failures);
 
             Check("Git update checker SemVer, csproj parser, changelog notes & blob SHA-1", () =>

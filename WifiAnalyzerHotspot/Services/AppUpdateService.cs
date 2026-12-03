@@ -52,11 +52,34 @@ namespace WifiAnalyzerHotspot.Services
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "WifiAnalyzerHotspot", "updates");
 
-        private static readonly HttpClient Http = CreateClient();
-
-        private static HttpClient CreateClient()
+        internal static HttpClientHandler CreateHttpHandler(Models.AppSettingsModel? settings)
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var handler = new HttpClientHandler { UseProxy = true };
+            if (settings != null && settings.IsProxyEnabled)
+            {
+                if (settings.ProxyType.Contains("Manual", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(settings.ProxyHost) &&
+                    settings.ProxyPort > 0)
+                {
+                    var proxyUri = new Uri($"http://{settings.ProxyHost.Trim()}:{settings.ProxyPort}");
+                    var proxy = new WebProxy(proxyUri, settings.ProxyBypassLocal);
+                    if (!string.IsNullOrWhiteSpace(settings.ProxyUsername))
+                    {
+                        proxy.Credentials = new NetworkCredential(settings.ProxyUsername.Trim(), settings.ProxyPassword ?? string.Empty);
+                    }
+                    handler.Proxy = proxy;
+                }
+                else
+                {
+                    handler.Proxy = WebRequest.GetSystemWebProxy();
+                }
+            }
+            return handler;
+        }
+
+        private static HttpClient CreateClient(Models.AppSettingsModel? settings, TimeSpan timeout)
+        {
+            var client = new HttpClient(CreateHttpHandler(settings), disposeHandler: true) { Timeout = timeout };
             client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "WifiAnalyzerHotspot-Updater/1.0");
             client.DefaultRequestHeaders.TryAddWithoutValidation("Cache-Control", "no-cache");
             return client;
@@ -136,7 +159,10 @@ namespace WifiAnalyzerHotspot.Services
             return Convert.ToHexStringLower(sha1.Hash ?? Array.Empty<byte>());
         }
 
-        public static async Task<UpdateCheckResult> CheckForUpdateAsync(string currentVersion, CancellationToken token = default)
+        public static async Task<UpdateCheckResult> CheckForUpdateAsync(
+            string currentVersion,
+            Models.AppSettingsModel? settings = null,
+            CancellationToken token = default)
         {
             string normalizedCurrent = currentVersion.StartsWith("v", StringComparison.OrdinalIgnoreCase)
                 ? currentVersion
@@ -144,8 +170,9 @@ namespace WifiAnalyzerHotspot.Services
 
             try
             {
+                using var http = CreateClient(settings, TimeSpan.FromSeconds(15));
                 long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                string csproj = await Http.GetStringAsync($"{CsprojRawUrl}?t={ts}", token).ConfigureAwait(false);
+                string csproj = await http.GetStringAsync($"{CsprojRawUrl}?t={ts}", token).ConfigureAwait(false);
                 string remoteVer = ParseCsprojVersion(csproj);
                 if (!TryParseSemVer(remoteVer, out _))
                 {
@@ -165,7 +192,7 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     try
                     {
-                        string changelog = await Http.GetStringAsync($"{ChangelogRawUrl}?t={ts}", token).ConfigureAwait(false);
+                        string changelog = await http.GetStringAsync($"{ChangelogRawUrl}?t={ts}", token).ConfigureAwait(false);
                         notes = ExtractReleaseNotesForVersion(changelog, remoteVer);
                     }
                     catch { }
@@ -203,6 +230,7 @@ namespace WifiAnalyzerHotspot.Services
         public static async Task<UpdateDownloadResult> DownloadAndVerifyAsync(
             string expectedMinVersion,
             IProgress<int>? progress = null,
+            Models.AppSettingsModel? settings = null,
             CancellationToken token = default)
         {
             try
@@ -213,9 +241,10 @@ namespace WifiAnalyzerHotspot.Services
                 // Query GitHub Git Trees API for exact blob SHA-1 and byte size (handles >1 MB binaries cleanly).
                 try
                 {
+                    using var apiClient = CreateClient(settings, TimeSpan.FromSeconds(15));
                     using var treeReq = new HttpRequestMessage(HttpMethod.Get, GitTreeApiUrl);
                     treeReq.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
-                    using var treeResp = await Http.SendAsync(treeReq, token).ConfigureAwait(false);
+                    using var treeResp = await apiClient.SendAsync(treeReq, token).ConfigureAwait(false);
                     if (treeResp.IsSuccessStatusCode)
                     {
                         string json = await treeResp.Content.ReadAsStringAsync(token).ConfigureAwait(false);
@@ -243,15 +272,22 @@ namespace WifiAnalyzerHotspot.Services
                         };
                     }
                 }
-                catch { }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    return new UpdateDownloadResult
+                    {
+                        Success = false,
+                        ErrorMessage = $"Could not verify GitHub release checksum: {ex.Message}"
+                    };
+                }
 
                 Directory.CreateDirectory(UpdatesDirectory);
                 string stagedPath = Path.Combine(UpdatesDirectory, "WifiAnalyzerHotspot_staged.exe");
                 if (File.Exists(stagedPath)) File.Delete(stagedPath);
 
                 long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                using var downloadClient = new HttpClient { Timeout = TimeSpan.FromMinutes(4) };
-                downloadClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "WifiAnalyzerHotspot-Updater/1.0");
+                using var downloadClient = CreateClient(settings, TimeSpan.FromMinutes(4));
 
                 using var resp = await downloadClient.GetAsync($"{ExeRawDownloadUrl}?t={ts}", HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
@@ -331,7 +367,7 @@ namespace WifiAnalyzerHotspot.Services
                     return new UpdateDownloadResult
                     {
                         Success = false,
-                        ErrorMessage = $"Downloaded binary version ({fvi.FileVersion ?? "unknown"}) is older than expected ({expectedMinVersion})."
+                        ErrorMessage = $"Release binary ({fvi.FileVersion ?? "unknown"}) is still publishing on GitHub behind {expectedMinVersion} — please retry shortly."
                     };
                 }
 
@@ -365,6 +401,23 @@ namespace WifiAnalyzerHotspot.Services
                 reason = "In-place self-update requires running WifiAnalyzerHotspot.exe directly (not dotnet dev host).";
                 return false;
             }
+
+            string? dir = Path.GetDirectoryName(currentExePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                string probe = Path.Combine(dir, $".update_writecheck_{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    File.WriteAllText(probe, "ok");
+                    File.Delete(probe);
+                }
+                catch
+                {
+                    reason = "Install folder is write-protected; run as Administrator or move WifiAnalyzerHotspot.exe to a writable folder.";
+                    return false;
+                }
+            }
+
             reason = string.Empty;
             return true;
         }

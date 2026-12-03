@@ -80,6 +80,7 @@ namespace WifiAnalyzerHotspot.Services
         public event Action? OnOpenRequested;
         public event Action? OnSecureConnectRequested;
         public event Action? OnToggleHotspotRequested;
+        public event Action? OnCheckForUpdatesRequested;
         public event Action? OnExitRequested;
 
         public TrayIconManager(Window window)
@@ -272,6 +273,14 @@ namespace WifiAnalyzerHotspot.Services
             };
             _hotspotItem.Click += (s, e) => OnToggleHotspotRequested?.Invoke();
             _trayMenu.Items.Add(_hotspotItem);
+
+            var checkUpdateItem = new MenuItem
+            {
+                Header = "⬆ Check for Updates",
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x7D, 0xD3, 0xFC))
+            };
+            checkUpdateItem.Click += (s, e) => OnCheckForUpdatesRequested?.Invoke();
+            _trayMenu.Items.Add(checkUpdateItem);
 
             _trayMenu.Items.Add(new Separator());
 

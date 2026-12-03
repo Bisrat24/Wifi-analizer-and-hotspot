@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.10.0)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.10.1)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.10.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.10.1'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                     <Button Command="{Binding OpenUpdatesSettingsCommand}"
                                             Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolVisConv}}"
@@ -202,7 +202,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.10.0)'}">
+                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.10.1)'}">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -611,7 +611,7 @@
                                 <Button Command="{Binding OpenUpdatesSettingsCommand}" Style="{StaticResource ModernBtn}"
                                         Height="28" Padding="10,2" Margin="0,0,8,0" Content="Release Notes"/>
                                 <Button Command="{Binding InstallUpdateCommand}" Style="{StaticResource PrimaryEmeraldBtn}"
-                                        Height="28" Padding="12,2" Margin="0,0,8,0" Content="Update Now"
+                                        Height="28" Padding="12,2" Margin="0,0,8,0" Content="{Binding UpdateInstallButtonText, FallbackValue='Update Now'}"
                                         Visibility="{Binding IsUpdateAutoCountdownActive, Converter={StaticResource BoolVisConv}, ConverterParameter=Inverse}"/>
                                 <Button Command="{Binding CancelAutoUpdateCommand}" Style="{StaticResource ModernBtn}"
                                         Height="28" Padding="10,2" Margin="0,0,8,0" Content="Cancel"
@@ -3850,7 +3850,7 @@
                             </Border>
 
                             <!-- ==================== SECTION 5: APPLICATION UPDATES (GIT) ==================== -->
-                            <Border Style="{StaticResource CardBorder}" Margin="0,14,0,4" Background="#171C2B">
+                            <Border x:Name="ApplicationUpdatesSection" Style="{StaticResource CardBorder}" Margin="0,14,0,4" Background="#171C2B">
                                 <StackPanel>
                                     <DockPanel LastChildFill="False" Margin="0,0,0,10">
                                         <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
@@ -3877,7 +3877,7 @@
                                             <Button Style="{StaticResource ModernBtn}" Command="{Binding CheckForUpdatesCommand}" Height="30" Padding="12,4" Margin="0,0,8,0"
                                                     Content="Check for Updates Now"/>
                                             <Button Style="{StaticResource PrimaryEmeraldBtn}" Command="{Binding InstallUpdateCommand}" Height="30" Padding="14,4" Margin="0,0,8,0"
-                                                    Content="Download &amp; Install Update"
+                                                    Content="{Binding SettingsUpdateInstallButtonText, FallbackValue='Download &amp; Install Update'}"
                                                     Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolVisConv}}"/>
                                             <Button Style="{StaticResource ModernBtn}" Command="{Binding CancelAutoUpdateCommand}" Height="30" Padding="10,4"
                                                     Content="Cancel" Foreground="#FFD54F" BorderBrush="#FFB300"
