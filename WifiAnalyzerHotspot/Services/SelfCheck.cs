@@ -392,7 +392,18 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.10.2", $"Version string must be v1.10.2 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.0", $"Version string must be v1.11.0 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Manifest and installer version alignment", () =>
+            {
+                string version = ViewModels.MainViewModel.AppVersionString.TrimStart('v', 'V');
+                string root = AppContext.BaseDirectory;
+                string manifest = System.IO.Path.Combine(root, "WifiAnalyzerHotspot", "app.manifest");
+                string iss = System.IO.Path.Combine(root, "installer", "WifiAnalyzerHotspot.iss");
+                if (!System.IO.File.Exists(manifest) || !System.IO.File.Exists(iss)) return;
+                Expect(System.IO.File.ReadAllText(manifest).Contains($"version=\"{version}.0\""), $"app.manifest must declare version {version}.0");
+                Expect(System.IO.File.ReadAllText(iss).Contains($"#define AppVersion \"{version}\""), $"Installer must define AppVersion {version}");
             }, failures);
 
             Check("Updater script builder (unblock, working dir, force-exit guard, log)", () =>
@@ -448,11 +459,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     var vm = new ViewModels.MainViewModel
                     {
-                        LatestAvailableVersion = "v1.10.2",
+                        LatestAvailableVersion = "v1.11.0",
                         IsUpdateAvailable = true
                     };
                     Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
-                    vm.SetStagedUpdateForTesting(tmpStage, "v1.10.2");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.0");
                     Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
                 }
                 finally

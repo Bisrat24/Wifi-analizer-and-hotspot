@@ -11,6 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.11.0] - 2026-12-03
+
+### Added
+- **Inno Setup Installer (`installer/WifiAnalyzerHotspot.iss`, `build_installer.cmd`):** Produces `WifiAnalyzerHotspotSetup_1.11.0.exe` with `AppVersion`/`VersionInfoVersion` metadata, Apps & Features registration, Start Menu and uninstall shortcuts, installing to the writable `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot` so the existing in-place self-updater keeps working. `build_installer.cmd` publishes the standalone exe and compiles the installer with Inno Setup 6.
+- **Self-Check:** Added assertions that `app.manifest` and the installer `#define AppVersion` stay aligned with `MainViewModel.AppVersionString`.
+
+### Fixed
+- **Hotspot creation timeouts (`MainViewModel.cs`, `HotspotService.cs`):**
+  - `ToggleHotspotAsync` now checks `OptimizeHotspotDhcpAsync` and `ConfigureHotspotAsync` results and aborts with the real error instead of starting tethering with unverified credentials.
+  - `ConfigureAccessPointInProcessAsync` raises its WinRT limit from 5s to 12s, falls back to 2.4 GHz only for band failures (not for any exception), and returns distinct timeout/configuration errors.
+  - `StartHotspotCoreAsync` and `ResetAndRecreateHotspotCoreAsync` use a single bounded retry with freshly created tethering managers while polling operational state, eliminating false timeouts from a stale `InTransition` report and giving actionable `TimeoutException` messages.
+  - The 24/7 always-on guard applies a 30-second restart cooldown; `RunCommand` drains child output asynchronously and the hotspot lifecycle semaphore wait is time-bounded so a hung OS call cannot block later toggles.
+- **Version & publishing:** Bumped all version references to `1.11.0`, corrected stale `app.manifest` (`1.7.4.0`), kept `publish.cmd` on the proven single-file framework-dependent settings (self-contained produced a 213 MB binary that crashed on startup), and removed stale `WifiAnalyzerHotspot.exe.old` (v1.1.1).
+
+---
+
 ## [v1.10.2] - 2026-12-03
 
 ### Fixed

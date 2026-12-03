@@ -900,15 +900,68 @@ if ($connectionProfile) {{
             RunCommand("netsh", "advfirewall firewall add rule name=\"WifiAnalyzer_Hotspot_DNS\" dir=in action=allow protocol=UDP localport=53 profile=any");
         }
 
-        private static async Task<bool> WaitForTetheringStateAsync(NetworkOperatorTetheringManager mgr, TetheringOperationalState targetState, int maxMs)
+        // A manager created before start can report a stale InTransition state, so poll via fresh managers.
+        private static async Task<TetheringOperationalState> WaitForTetheringStateAsync(TetheringOperationalState targetState, int maxMs)
         {
             var sw = Stopwatch.StartNew();
+            var last = TetheringOperationalState.Unknown;
             while (sw.ElapsedMilliseconds < maxMs)
             {
-                if (mgr.TetheringOperationalState == targetState) return true;
+                var profile = GetActiveConnectionProfile();
+                var fresh = profile != null ? NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile) : null;
+                if (fresh != null)
+                {
+                    last = fresh.TetheringOperationalState;
+                    if (last == targetState) return last;
+                }
                 await Task.Delay(150).ConfigureAwait(false);
             }
-            return mgr.TetheringOperationalState == targetState;
+            return last;
+        }
+
+        private static string DescribeTetheringError(Exception ex) =>
+            ex is TimeoutException ? "Windows did not apply the access point settings in time (12s)" : ex.Message;
+
+        private static async Task<(bool success, string message)> TryStartTetheringOnceAsync()
+        {
+            var profile = GetActiveConnectionProfile();
+            var mgr = profile != null ? NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile) : null;
+            if (mgr == null) return (false, "No active network connection profile found.");
+            if (mgr.TetheringOperationalState == TetheringOperationalState.On) return (true, string.Empty);
+
+            try
+            {
+                var startRes = await mgr.StartTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                if (startRes.Status != TetheringOperationStatus.Success)
+                    return (false, $"{startRes.Status}: {startRes.AdditionalErrorMessage}");
+            }
+            catch (TimeoutException)
+            {
+                // Windows may have started tethering even though the async call never acknowledged.
+                var state = await WaitForTetheringStateAsync(TetheringOperationalState.On, 8000).ConfigureAwait(false);
+                return state == TetheringOperationalState.On
+                    ? (true, string.Empty)
+                    : (false, "Windows did not acknowledge the start request in time (15s)");
+            }
+
+            var stateAfterStart = await WaitForTetheringStateAsync(TetheringOperationalState.On, 12000).ConfigureAwait(false);
+            if (stateAfterStart == TetheringOperationalState.InTransition)
+                stateAfterStart = await WaitForTetheringStateAsync(TetheringOperationalState.On, 5000).ConfigureAwait(false);
+            return stateAfterStart == TetheringOperationalState.On
+                ? (true, string.Empty)
+                : (false, $"operational state stayed {stateAfterStart}");
+        }
+
+        private static async Task<(bool success, string message)> StartTetheringWithRetryAsync()
+        {
+            string lastError = string.Empty;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var (success, message) = await TryStartTetheringOnceAsync().ConfigureAwait(false);
+                if (success) return (true, string.Empty);
+                lastError = message;
+            }
+            return (false, $"Timed out starting Mobile Hotspot ({lastError}). Please retry or use Reset.");
         }
 
         private static async Task<(bool success, string noteOrError)> ConfigureAccessPointInProcessAsync(
@@ -922,15 +975,27 @@ if ($connectionProfile) {{
             bool fellBackTo24G = false;
             config.Band = requestedBand;
 
+            async Task ApplyConfigAsync() =>
+                await mgr.ConfigureAccessPointAsync(config).AsTask().WaitAsync(TimeSpan.FromSeconds(12)).ConfigureAwait(false);
+
             try
             {
-                await mgr.ConfigureAccessPointAsync(config).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                await ApplyConfigAsync();
             }
-            catch when (requestedBand != TetheringWiFiBand.TwoPointFourGigahertz)
+            catch (Exception) when (requestedBand != TetheringWiFiBand.TwoPointFourGigahertz)
             {
+                // Only a 5 GHz/Auto request falls back to 2.4 GHz; report other failures verbatim.
                 fellBackTo24G = true;
                 config.Band = TetheringWiFiBand.TwoPointFourGigahertz;
-                await mgr.ConfigureAccessPointAsync(config).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                try { await ApplyConfigAsync(); }
+                catch (Exception fallbackEx)
+                {
+                    return (false, $"Could not configure hotspot access point ({DescribeTetheringError(fallbackEx)}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Could not configure hotspot access point ({DescribeTetheringError(ex)}).");
             }
 
             var check = mgr.GetCurrentAccessPointConfiguration();
@@ -953,7 +1018,8 @@ if ($connectionProfile) {{
         /// </summary>
         public async Task<(bool success, string message)> ConfigureHotspotAsync(string ssid, string passphrase, string bandOrChannel)
         {
-            await _lifecycleLock.WaitAsync();
+            if (!await _lifecycleLock.WaitAsync(TimeSpan.FromSeconds(10)))
+                return (false, "Another hotspot operation is still in progress; please retry in a moment.");
             try { return await ConfigureHotspotCoreAsync(ssid, passphrase, bandOrChannel); }
             finally { _lifecycleLock.Release(); }
         }
@@ -994,7 +1060,7 @@ if ($connectionProfile) {{
                         await mgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
                     }
                     catch { }
-                    await WaitForTetheringStateAsync(mgr, TetheringOperationalState.Off, 2500).ConfigureAwait(false);
+                    await WaitForTetheringStateAsync(TetheringOperationalState.Off, 2500).ConfigureAwait(false);
                 }
 
                 var (ok, noteOrError) = await ConfigureAccessPointInProcessAsync(mgr, ssid, passphrase, bandEnum).ConfigureAwait(false);
@@ -1076,7 +1142,8 @@ if ($connectionProfile) {{
         /// </summary>
         public async Task<(bool success, string message)> ResetAndRecreateHotspotAsync(string ssid, string passphrase, string bandOrChannel)
         {
-            await _lifecycleLock.WaitAsync();
+            if (!await _lifecycleLock.WaitAsync(TimeSpan.FromSeconds(10)))
+                return (false, "Another hotspot operation is still in progress; please retry in a moment.");
             try { return await ResetAndRecreateHotspotCoreAsync(ssid, passphrase, bandOrChannel); }
             finally { _lifecycleLock.Release(); }
         }
@@ -1106,7 +1173,7 @@ if ($connectionProfile) {{
                              stopMgr.TetheringOperationalState == TetheringOperationalState.InTransition))
                         {
                             try { await stopMgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
-                            await WaitForTetheringStateAsync(stopMgr, TetheringOperationalState.Off, 3000).ConfigureAwait(false);
+                            await WaitForTetheringStateAsync(TetheringOperationalState.Off, 3000).ConfigureAwait(false);
                         }
                     }
 
@@ -1127,19 +1194,9 @@ if ($connectionProfile) {{
                     if (!cfgOk)
                         return (false, cfgError);
 
-                    if (mgr.TetheringOperationalState != TetheringOperationalState.On)
-                    {
-                        var startRes = await mgr.StartTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
-                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 15000).ConfigureAwait(false);
-                        if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
-                            await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 5000).ConfigureAwait(false);
-
-                        if (mgr.TetheringOperationalState != TetheringOperationalState.On)
-                        {
-                            string extra = startRes.Status != TetheringOperationStatus.Success ? $" ({startRes.Status}: {startRes.AdditionalErrorMessage})" : "";
-                            return (false, $"Timed out starting Hotspot after reset (Operational state: {mgr.TetheringOperationalState}){extra}.");
-                        }
-                    }
+                    var started = await StartTetheringWithRetryAsync().ConfigureAwait(false);
+                    if (!started.success)
+                        return (false, started.message);
 
                     _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
                     return (true, $"Hotspot completely reset, DHCP repaired ({chosenSubnet}), and restarted with Highest PC Priority!");
@@ -1157,7 +1214,8 @@ if ($connectionProfile) {{
         /// </summary>
         public async Task<(bool success, string message)> StartHotspotAsync()
         {
-            await _lifecycleLock.WaitAsync();
+            if (!await _lifecycleLock.WaitAsync(TimeSpan.FromSeconds(10)))
+                return (false, "Another hotspot operation is still in progress; please retry in a moment.");
             try { return await StartHotspotCoreAsync(); }
             finally { _lifecycleLock.Release(); }
         }
@@ -1196,28 +1254,9 @@ if ($connectionProfile) {{
                     if (profile == null)
                         return (false, "No active network connection profile found.");
 
-                    var mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
-                    if (mgr == null)
-                        return (false, "Failed to create Tethering Manager for active profile.");
-
-                    if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
-                    {
-                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 4000).ConfigureAwait(false);
-                    }
-
-                    if (mgr.TetheringOperationalState != TetheringOperationalState.On)
-                    {
-                        var startRes = await mgr.StartTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
-                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 15000).ConfigureAwait(false);
-                        if (mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
-                            await WaitForTetheringStateAsync(mgr, TetheringOperationalState.On, 5000).ConfigureAwait(false);
-
-                        if (mgr.TetheringOperationalState != TetheringOperationalState.On)
-                        {
-                            string extra = startRes.Status != TetheringOperationStatus.Success ? $" ({startRes.Status}: {startRes.AdditionalErrorMessage})" : "";
-                            return (false, $"Timed out starting Mobile Hotspot (Operational state: {mgr.TetheringOperationalState}){extra}.");
-                        }
-                    }
+                    var started = await StartTetheringWithRetryAsync().ConfigureAwait(false);
+                    if (!started.success)
+                        return started;
 
                     _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
                     return (true, "Mobile Hotspot is now ACTIVE (24/7 Never-Stop Engine • Highest PC Priority)!");
@@ -1256,7 +1295,8 @@ if ($connectionProfile) {{
         /// </summary>
         public async Task<(bool success, string message)> StopHotspotAsync()
         {
-            await _lifecycleLock.WaitAsync();
+            if (!await _lifecycleLock.WaitAsync(TimeSpan.FromSeconds(10)))
+                return (false, "Another hotspot operation is still in progress; please retry in a moment.");
             try { return await StopHotspotCoreAsync(); }
             finally { _lifecycleLock.Release(); }
         }
@@ -1294,7 +1334,7 @@ if ($connectionProfile) {{
                         mgr.TetheringOperationalState == TetheringOperationalState.InTransition)
                     {
                         await mgr.StopTetheringAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(false);
-                        await WaitForTetheringStateAsync(mgr, TetheringOperationalState.Off, 6000).ConfigureAwait(false);
+                        await WaitForTetheringStateAsync(TetheringOperationalState.Off, 6000).ConfigureAwait(false);
                         await Task.Delay(300).ConfigureAwait(false);
                     }
 
@@ -2957,14 +2997,16 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
                 using var process = Process.Start(psi);
                 if (process == null) return string.Empty;
 
+                // Drain asynchronously so a hung child cannot block on a full pipe before WaitForExit times out.
+                var outTask = process.StandardOutput.ReadToEndAsync();
                 var errTask = process.StandardError.ReadToEndAsync();
-                string output = process.StandardOutput.ReadToEnd();
                 if (!process.WaitForExit(3000))
                 {
                     try { process.Kill(true); } catch { }
+                    return string.Empty;
                 }
                 _ = errTask;
-                return output;
+                return outTask.GetAwaiter().GetResult() ?? string.Empty;
             }
             catch
             {

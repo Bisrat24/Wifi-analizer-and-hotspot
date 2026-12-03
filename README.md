@@ -1,6 +1,20 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.10.2)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.11.0)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.11.0: Reliable Hotspot Startup & Real Installer
+
+- **Hotspot Creation Timeout Fixes (`MainViewModel`, `HotspotService`):**
+  - Configuration/DHCP failures now stop the start attempt immediately with the real error instead of starting tethering with unverified credentials.
+  - Access-point configuration uses a 12-second limit, falls back to 2.4 GHz only for band failures, and reports distinct, actionable messages.
+  - Bounded single retry with fresh WinRT tethering managers, so a stale `InTransition` state no longer causes false "Timed out starting" results; the 24/7 watchdog has a 30-second restart cooldown.
+  - Shared command execution and lifecycle locks are now time-bounded so a hung OS call cannot wedge every later toggle.
+- **Real Inno Setup Installer (`installer/WifiAnalyzerHotspot.iss`, `build_installer.cmd`):**
+  - `WifiAnalyzerHotspotSetup_1.11.0.exe` installs the standalone app to `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`, registers version 1.11.0 in Apps & Features, and provides Start Menu + uninstall shortcuts.
+  - The writable install location preserves in-place self-updating. Build with `build_installer.cmd` (requires Inno Setup 6); `publish.cmd` keeps the proven single-file framework-dependent build (needs the .NET 9 runtime installed).
+- **Version Alignment:** `1.11.0` across source, assembly, stale `app.manifest` (was 1.7.4.0), documentation and installer; self-checks assert manifest/installer alignment.
 
 ---
 

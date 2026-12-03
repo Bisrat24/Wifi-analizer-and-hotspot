@@ -56,6 +56,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private int _unknownStateCountSeconds = 0;
         private int _noDataCountSeconds = 0;
         private int _resetCooldownSeconds = 0;
+        private DateTime _lastAutoHotspotRestart = DateTime.MinValue;
         private int _consecutiveResetCount = 0;
         private string? _lastActiveNetworkSignature;
 
@@ -89,7 +90,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.10.2";
+        public const string AppVersionString = "v1.11.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -2666,8 +2667,10 @@ namespace WifiAnalyzerHotspot.ViewModels
 
                         // 2. Anti-Idle Keep-Alive / 24/7 Always-On: if Windows auto-stopped the hotspot while user intended it to run
                         bool shouldBeRunning = !_explicitlyStoppedByUser && (_wasExplicitlyStarted || Hotspot.NeverSleep247Hotspot);
-                        if (shouldBeRunning && (Hotspot.NeverSleep247Hotspot || Hotspot.KeepHotspotAlive) && !Hotspot.IsBusy && Hotspot.State == HotspotState.Off && _wasExplicitlyStarted)
+                        if (shouldBeRunning && (Hotspot.NeverSleep247Hotspot || Hotspot.KeepHotspotAlive) && !Hotspot.IsBusy && Hotspot.State == HotspotState.Off && _wasExplicitlyStarted &&
+                            (DateTime.UtcNow - _lastAutoHotspotRestart).TotalSeconds >= 30)
                         {
+                            _lastAutoHotspotRestart = DateTime.UtcNow;
                             Hotspot.StatusMessage = "⚡ 24/7 Always-On Guard: Reactivating Hotspot (Prevented Windows Idle Shutdown)...";
                             Hotspot.AddResetLog($"⚡ 24/7 Always-On: Reactivated Hotspot at {DateTime.Now:HH:mm:ss} (0 connected clients). Hotspot remains active for the next day.");
                             var autoRes = await _hotspotService.StartHotspotAsync();
@@ -3628,8 +3631,18 @@ namespace WifiAnalyzerHotspot.ViewModels
                     if (needsReconfigure)
                     {
                         Hotspot.StatusMessage = "Configuring Hotspot credentials & DHCP scope...";
-                        await _hotspotService.OptimizeHotspotDhcpAsync();
-                        await _hotspotService.ConfigureHotspotAsync(HotspotSsidInput, HotspotPasswordInput, HotspotChannelChoice);
+                        var dhcp = await _hotspotService.OptimizeHotspotDhcpAsync();
+                        if (!dhcp.success)
+                        {
+                            Hotspot.StatusMessage = $"⚠ {dhcp.message}";
+                            return;
+                        }
+                        var cfg = await _hotspotService.ConfigureHotspotAsync(HotspotSsidInput, HotspotPasswordInput, HotspotChannelChoice);
+                        if (!cfg.success)
+                        {
+                            Hotspot.StatusMessage = $"⚠ {cfg.message}";
+                            return;
+                        }
                     }
 
                     Hotspot.StatusMessage = "Starting Mobile Hotspot...";
