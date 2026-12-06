@@ -1,6 +1,17 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.11.3)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.12.0)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.12.0: Real Hotspot Usage Speeds, QoS Audit & Post-Wake/Restart Hardening
+
+- **Real Per-Client Hotspot Usage Speeds (`HotspotTrafficMonitor`, `HotspotService`):**
+  - Replaced even-split adapter approximations and inverted `BytesSent`/`BytesReceived` counters with a per-IP IPv4 packet monitor bound to the Hotspot gateway IP, showing true per-device download/upload speeds (`↓` / `↑`), idle vs active rates, and honest `~est.` fallback labels when needed.
+- **Honest Hotspot QoS Verification & Cleanup (`HotspotService`):**
+  - Fixed `NetQoS` rule cleanup filters (`IPDstPrefixMatchCondition` / `IPSrcPrefixMatchCondition`), verified Windows `ms_pacer` binding + Edition capabilities accurately (warning clearly on Windows Home / disabled `ms_pacer`), and flagged live transfers that exceed configured caps when bypassed by the OS.
+- **Cold-Restart & Post-Sleep Wi-Fi Guards (`ConnectionStabilizerService`, `MainViewModel`):**
+  - Added startup boot-time grace (`<120s` uptime), APIPA/missing-gateway DHCP wait gating before recovery, and single-shot post-wake saved-profile re-attach.
 
 ---
 
@@ -386,7 +397,7 @@ A native Windows desktop application with standalone executable (`.exe`) for ana
 ## 🚀 Quick Launch & Performance
 
 You can run the app immediately by double-clicking:
-- **`WifiAnalyzerHotspotSetup_1.11.3.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
+- **`WifiAnalyzerHotspotSetup_1.12.0.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
 - **`WifiAnalyzerHotspot.exe`** (located right in the root directory: `c:\Users\Bisrat\Documents\APPS\Wifi analizer and hotspot\WifiAnalyzerHotspot.exe`)
 - Or **`Launch.bat`** (instant zero-delay launch with native ADS Mark-of-the-Web check)
 - Or build/publish anytime with **`publish.cmd`** (one-click single-file win-x64 ReadyToRun compilation to `dist\` with polled graceful shutdown and error-checked staging)

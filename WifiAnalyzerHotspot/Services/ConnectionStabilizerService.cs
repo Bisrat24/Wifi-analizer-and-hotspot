@@ -66,6 +66,51 @@ namespace WifiAnalyzerHotspot.Services
             }
         }
 
+        /// <summary>
+        /// Grants a short startup stabilization window right after Windows cold boot / restart
+        /// so early boot DHCP / WLAN AutoConfig / VPN negotiation is not mistaken for a dropped link.
+        /// </summary>
+        public static void ApplyStartupBootGraceIfNeeded(int graceSeconds = 20)
+        {
+            if (Environment.TickCount64 is >= 0 and < 120_000)
+            {
+                NotifySystemResume(graceSeconds);
+            }
+        }
+
+        /// <summary>
+        /// Returns true when the Wi-Fi adapter is associated at Layer 2 but still waiting on DHCP
+        /// (APIPA 169.254.x.x address, missing IPv4 address, or missing default gateway).
+        /// </summary>
+        internal static bool IsWifiNegotiatingDhcp(string? adapterName)
+        {
+            try
+            {
+                var (connected, _) = NativeWlanService.GetCurrentConnection(string.IsNullOrWhiteSpace(adapterName) ? null : adapterName);
+                if (!connected) return false;
+
+                var wifi = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n =>
+                    n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                    n.OperationalStatus == OperationalStatus.Up &&
+                    (string.IsNullOrWhiteSpace(adapterName) || n.Name.Equals(adapterName, StringComparison.OrdinalIgnoreCase)));
+                if (wifi == null) return true;
+
+                var props = wifi.GetIPProperties();
+                bool hasRoutableIpv4 = props.UnicastAddresses.Any(u =>
+                {
+                    if (u.Address.AddressFamily != AddressFamily.InterNetwork) return false;
+                    byte[] b = u.Address.GetAddressBytes();
+                    return !(b[0] == 169 && b[1] == 254) && !(b[0] == 127);
+                });
+                bool hasGateway = props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.None));
+
+                return !hasRoutableIpv4 || !hasGateway;
+            }
+            catch { return false; }
+        }
+
         public static bool IsWakeOrSuspendPaused
         {
             get
@@ -396,6 +441,7 @@ namespace WifiAnalyzerHotspot.Services
 
                     using var ping = new Ping();
                     int fails = 0;
+                    int dhcpWaitCycles = 0;
                     int checkCycle = 0;
                     DateTime lastReconnectAttempt = DateTime.MinValue;
                     DateTime lastLoopTickUtc = DateTime.UtcNow;
@@ -445,6 +491,7 @@ namespace WifiAnalyzerHotspot.Services
                         {
                             if (fails > 0) Log(model, $"Link recovered after {fails} missed check(s).");
                             fails = 0;
+                            dhcpWaitCycles = 0;
                             if (!isEthernet) UserDisconnectedWifi = false;
 
                             // Periodic quality update every 10 cycles
@@ -473,6 +520,15 @@ namespace WifiAnalyzerHotspot.Services
                             {
                                 fails = 0;
                                 UI(() => model.ReconnectStatusText = "Standby – Connect to a Wi-Fi network first");
+                                await Task.Delay(2000, token);
+                                continue;
+                            }
+
+                            if (!isEthernet && IsWifiNegotiatingDhcp(adapterName) && dhcpWaitCycles < 8)
+                            {
+                                fails = 0;
+                                dhcpWaitCycles++;
+                                UI(() => model.ReconnectStatusText = $"Acquiring DHCP / Gateway after Wi-Fi link ({dhcpWaitCycles}/8)...");
                                 await Task.Delay(2000, token);
                                 continue;
                             }

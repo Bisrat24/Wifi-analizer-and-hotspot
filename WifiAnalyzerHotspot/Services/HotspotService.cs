@@ -1198,6 +1198,7 @@ if ($connectionProfile) {{
                     if (!started.success)
                         return (false, started.message);
 
+                    _trafficMonitor.Start(ActiveHotspotGatewayIp, ActiveHotspotSubnetCidr);
                     _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
                     return (true, $"Hotspot completely reset, DHCP repaired ({chosenSubnet}), and restarted with Highest PC Priority!");
                 }
@@ -1258,6 +1259,7 @@ if ($connectionProfile) {{
                     if (!started.success)
                         return started;
 
+                    _trafficMonitor.Start(ActiveHotspotGatewayIp, ActiveHotspotSubnetCidr);
                     _ = Task.Run(async () => await _priorityService.EngageHighestPriorityAsync(allowPacerRebind: true, hotspotSubnetCidr: ActiveHotspotSubnetCidr));
                     return (true, "Mobile Hotspot is now ACTIVE (24/7 Never-Stop Engine • Highest PC Priority)!");
                 }
@@ -1338,6 +1340,7 @@ if ($connectionProfile) {{
                         await Task.Delay(300).ConfigureAwait(false);
                     }
 
+                    _trafficMonitor.Stop();
                     await _priorityService.ReleaseHighestPriorityAsync().ConfigureAwait(false);
                     return (true, "Mobile Hotspot stopped.");
                 }
@@ -1360,6 +1363,7 @@ if ($connectionProfile) {{
             public long BytesUp { get; set; }
             public string QosLimit { get; set; } = "Unlimited";
             public int Priority { get; set; } = 5;
+            public int CapExceedCycles { get; set; }
         }
 
         private static readonly Dictionary<string, ClientUsageStats> _clientDataUsageMap = new(StringComparer.OrdinalIgnoreCase);
@@ -1416,11 +1420,22 @@ if ($connectionProfile) {{
             return $"{bytes} B";
         }
 
+        private static readonly HotspotTrafficMonitor _trafficMonitor = new();
+        // Adapter-level fallback baselines track host SoftAP egress (client download) & ingress (client upload).
         private static long _lastDirectRxBytes = 0;
         private static long _lastDirectTxBytes = 0;
         private static bool _hasUsageBaseline = false;
         private static DateTime _lastUsageSampleTime = DateTime.UtcNow;
         private static readonly object _usageBaselineLock = new();
+
+        internal static (long clientDownBytes, long clientUpBytes) ComputeFallbackClientBytes(
+            long hostSentDelta,
+            long hostReceivedDelta,
+            int activeClients)
+        {
+            int count = Math.Max(1, activeClients);
+            return (Math.Max(0, hostSentDelta) / count, Math.Max(0, hostReceivedDelta) / count);
+        }
         private static bool _cachedInternetAvailable = true;
         private static DateTime _lastInternetCheck = DateTime.MinValue;
 
@@ -1557,8 +1572,9 @@ if ($connectionProfile) {{
             if (clientList.Count == 0) return;
 
             long negotiatedSpeedBps = 0;
-            long currentDirectRx = 0;
-            long currentDirectTx = 0;
+            // Host Virtual SoftAP adapter: BytesSent = host -> client (Download), BytesReceived = client -> host (Upload)
+            long currentHostSentToClients = 0;
+            long currentHostRecvFromClients = 0;
             try
             {
                 foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -1573,9 +1589,18 @@ if ($connectionProfile) {{
                             {
                                 negotiatedSpeedBps = ni.Speed;
                             }
+                            try
+                            {
+                                var gw = ni.GetIPProperties().UnicastAddresses
+                                    .FirstOrDefault(u => u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                                                         !u.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal));
+                                if (gw != null)
+                                    UpdateActiveSubnetFromGateway(gw.Address.ToString());
+                            }
+                            catch { }
                             var stats = ni.GetIPv4Statistics();
-                            currentDirectRx += stats.BytesReceived;
-                            currentDirectTx += stats.BytesSent;
+                            currentHostSentToClients += stats.BytesSent;
+                            currentHostRecvFromClients += stats.BytesReceived;
                         }
                     }
                 }
@@ -1596,11 +1621,16 @@ if ($connectionProfile) {{
             }
             catch { }
 
+            if (!_trafficMonitor.IsCapturing)
+            {
+                _trafficMonitor.Start(ActiveHotspotGatewayIp, ActiveHotspotSubnetCidr);
+            }
+
             bool hostHasInternet = await CheckInternetAvailableAsync();
 
             // Measure the adapter delta once per cycle, then advance the baseline so the
             // next sample counts only new bytes instead of the total since adapter start.
-            long cycleRx, cycleTx;
+            long cycleHostSent, cycleHostRecv;
             double sampleElapsedSec = 1.0;
             lock (_usageBaselineLock)
             {
@@ -1609,27 +1639,28 @@ if ($connectionProfile) {{
                 {
                     // First sample after (re)start: adopt current counters without
                     // crediting bytes that predate this hotspot session.
-                    _lastDirectRxBytes = currentDirectRx;
-                    _lastDirectTxBytes = currentDirectTx;
+                    _lastDirectTxBytes = currentHostSentToClients;
+                    _lastDirectRxBytes = currentHostRecvFromClients;
                     _lastUsageSampleTime = now;
                     _hasUsageBaseline = true;
-                    cycleRx = 0;
-                    cycleTx = 0;
+                    cycleHostSent = 0;
+                    cycleHostRecv = 0;
                 }
                 else
                 {
-                    cycleRx = currentDirectRx > _lastDirectRxBytes ? currentDirectRx - _lastDirectRxBytes : 0;
-                    cycleTx = currentDirectTx > _lastDirectTxBytes ? currentDirectTx - _lastDirectTxBytes : 0;
+                    cycleHostSent = currentHostSentToClients > _lastDirectTxBytes ? currentHostSentToClients - _lastDirectTxBytes : 0;
+                    cycleHostRecv = currentHostRecvFromClients > _lastDirectRxBytes ? currentHostRecvFromClients - _lastDirectRxBytes : 0;
                     sampleElapsedSec = Math.Max(0.5, (now - _lastUsageSampleTime).TotalSeconds);
-                    _lastDirectRxBytes = currentDirectRx;
-                    _lastDirectTxBytes = currentDirectTx;
+                    _lastDirectTxBytes = currentHostSentToClients;
+                    _lastDirectRxBytes = currentHostRecvFromClients;
                     _lastUsageSampleTime = now;
                 }
             }
-            bool cycleHasTraffic = (cycleRx + cycleTx) > 0;
+            bool useRealPerIp = _trafficMonitor.IsCapturing && _trafficMonitor.HasCapturedTraffic;
+            bool cycleHasTraffic = (cycleHostSent + cycleHostRecv) > 0 || useRealPerIp;
 
             double speedMbps = negotiatedSpeedBps > 0 ? (negotiatedSpeedBps / 1_000_000.0) : (activeBand.Contains("5 GHz") ? 300.0 : 72.2);
-            string linkText = $"{speedMbps:F0} Mbps";
+            string linkText = negotiatedSpeedBps > 0 ? $"{speedMbps:F0} Mbps" : $"~{speedMbps:F0} Mbps";
 
             var tasks = clientList.Select(async client =>
             {
@@ -1674,7 +1705,7 @@ if ($connectionProfile) {{
                     client.DataStatusText = cycleHasTraffic ? "● Getting Data" : "● Online (idle)";
                     long rtt = arpRtt > 0 ? arpRtt : 2;
                     client.Latency = $"{rtt} ms";
-                    client.ConnectionSpeed = $"Online • {rtt}ms";
+                    client.ConnectionSpeed = $"Idle • {rtt} ms";
                     int snr = rtt switch
                     {
                         <= 3 => 85,
@@ -1736,7 +1767,7 @@ if ($connectionProfile) {{
                             client.DataStatusText = cycleHasTraffic ? "● Getting Data" : "● Online (idle)";
                             long rtt = pingOk ? pingRtt : tcpRtt;
                             client.Latency = rtt > 0 ? $"{rtt} ms" : "< 10 ms";
-                            client.ConnectionSpeed = $"Online • {client.Latency}";
+                            client.ConnectionSpeed = $"Idle • {client.Latency}";
                             int snr = rtt switch
                             {
                                 <= 3 => 85,
@@ -1787,16 +1818,25 @@ if ($connectionProfile) {{
                             _clientDataUsageMap[normMac] = stats;
                         }
 
-                        int activeCount = Math.Max(1, clientList.Count);
-                        long clientCycleRx = cycleRx / activeCount;
-                        long clientCycleTx = cycleTx / activeCount;
+                        long clientCycleDown = 0;
+                        long clientCycleUp = 0;
+                        bool usedRealIpSample = false;
+
+                        if (useRealPerIp && _trafficMonitor.TryTakeDeltaForIp(client.IpAddress, out long rawDown, out long rawUp))
+                        {
+                            clientCycleDown = rawDown;
+                            clientCycleUp = rawUp;
+                            usedRealIpSample = true;
+                        }
+                        else
+                        {
+                            (clientCycleDown, clientCycleUp) = ComputeFallbackClientBytes(cycleHostSent, cycleHostRecv, clientList.Count);
+                        }
 
                         if (client.IsGettingData)
                         {
-                            // Split the cycle's real adapter delta evenly across online devices.
-                            // This is an estimated share (Windows exposes no per-client counters).
-                            stats.BytesDown += clientCycleRx;
-                            stats.BytesUp += clientCycleTx;
+                            stats.BytesDown += clientCycleDown;
+                            stats.BytesUp += clientCycleUp;
                         }
 
                         client.TotalBytesReceived = stats.BytesDown;
@@ -1808,15 +1848,42 @@ if ($connectionProfile) {{
 
                         if (client.Status != "Disconnected" && client.IsGettingData)
                         {
-                            long rxRateBps = (long)(clientCycleRx / sampleElapsedSec);
-                            long txRateBps = (long)(clientCycleTx / sampleElapsedSec);
-                            client.TrafficRate = (rxRateBps + txRateBps) > 0
-                                ? $"↓ {FormatBytes(rxRateBps)}/s • ↑ {FormatBytes(txRateBps)}/s"
-                                : "0 B/s";
+                            long downRateBps = (long)(clientCycleDown / sampleElapsedSec);
+                            long upRateBps = (long)(clientCycleUp / sampleElapsedSec);
+                            long totalRateBps = downRateBps + upRateBps;
+                            string estPrefix = usedRealIpSample ? string.Empty : "~est. ";
+
+                            if (totalRateBps > 0)
+                            {
+                                client.TrafficRate = $"{estPrefix}↓ {FormatBytes(downRateBps)}/s • ↑ {FormatBytes(upRateBps)}/s";
+                                client.ConnectionSpeed = $"{estPrefix}{FormatBytes(totalRateBps)}/s";
+                                if (usedRealIpSample)
+                                    client.DataStatusText = "● Active Transfer";
+                            }
+                            else
+                            {
+                                client.TrafficRate = "0 B/s";
+                                if (usedRealIpSample)
+                                    client.DataStatusText = "● Online (idle)";
+                            }
+
+                            if (usedRealIpSample &&
+                                TryParseQosLimit(stats.QosLimit, out ulong capBits) && capBits > 0 &&
+                                (downRateBps * 8L) > (long)(capBits * 1.5))
+                            {
+                                stats.CapExceedCycles++;
+                                if (stats.CapExceedCycles >= 2)
+                                    client.DataStatusText = "⚠ Above QoS Cap (OS bypassed)";
+                            }
+                            else
+                            {
+                                stats.CapExceedCycles = 0;
+                            }
                         }
                         else
                         {
                             client.TrafficRate = "-";
+                            stats.CapExceedCycles = 0;
                         }
 
                         var pauseExp = GetPauseExpiration(normMac);
@@ -1934,7 +2001,34 @@ if ($connectionProfile) {{
             return (0UL, 0UL);
         }
 
-        private static (bool ok, string result) ApplyCombinedClientNetQos(string cleanMac, string targetIp, ulong explicitBitsPerSec, int clampedPriority)
+        internal static string GetWindowsEditionId()
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+                return key?.GetValue("EditionID")?.ToString() ?? string.Empty;
+            }
+            catch { return string.Empty; }
+        }
+
+        internal static bool IsWindowsHomeEdition(string? editionId)
+        {
+            if (string.IsNullOrWhiteSpace(editionId)) return false;
+            return editionId.StartsWith("Core", StringComparison.OrdinalIgnoreCase) ||
+                   editionId.Contains("Home", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string FormatQosVerificationMessage(string limitChoice, int currentPriority, string? editionId, bool isPacerEnabled)
+        {
+            string prioSuffix = currentPriority != 5 ? $" (Priority {currentPriority} preserved)" : string.Empty;
+            if (IsWindowsHomeEdition(editionId))
+                return $"⚠ Policy saved ({limitChoice}), but Windows Home ({editionId}) ignores NetQoS bandwidth caps{prioSuffix}.";
+            if (!isPacerEnabled)
+                return $"⚠ Policy saved ({limitChoice}), but QoS Packet Scheduler (ms_pacer) is disabled on adapters{prioSuffix}.";
+            return $"⚡ Download cap verified: {limitChoice}{prioSuffix} (Note: Windows NetQoS enforces Host→Client download; upload limits may bypass ICS).";
+        }
+
+        internal static string BuildNetQosPolicyScript(string cleanMac, string targetIp, ulong explicitBitsPerSec, int clampedPriority)
         {
             var (dot1p, dscp, prioPrecedence, _) = MapClientPriority(clampedPriority);
             var (effDown, effUp) = GetEffectiveClientRates(explicitBitsPerSec);
@@ -1948,7 +2042,7 @@ if ($connectionProfile) {{
             string downRateArg = effDown > 0 ? $"-ThrottleRateActionBitsPerSecond {effDown}" : string.Empty;
             string upRateArg = effUp > 0 ? $"-ThrottleRateActionBitsPerSecond {effUp}" : string.Empty;
 
-            string script = $@"
+            return $@"
 $ErrorActionPreference = 'Stop'
 $qosDown = 'Hotspot_QoS_Down_{cleanMac}'
 $qosUp = 'Hotspot_QoS_Up_{cleanMac}'
@@ -1963,18 +2057,20 @@ try {{
     Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {{
         ($_.Name -like 'Hotspot_QoS_*' -or $_.Name -like 'Hotspot_Prio_*') -and
         $_.Name -ne $qosDown -and $_.Name -ne $qosUp -and $_.Name -ne $prioDown -and $_.Name -ne $prioUp -and
-        ($_.IPDstPrefix -eq '{targetIp}' -or $_.IPSrcPrefix -eq '{targetIp}')
+        ($_.IPDstPrefixMatchCondition -eq '{targetIp}/32' -or $_.IPSrcPrefixMatchCondition -eq '{targetIp}/32')
     }} | Remove-NetQosPolicy -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 
+    $pacerCount = @(Get-NetAdapterBinding -ComponentID 'ms_pacer' -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled }}).Count
+
     if ({(hasCap ? 1 : 0)} -eq 1) {{
-        New-NetQosPolicy -Name $qosDown -IPDstPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
-        New-NetQosPolicy -Name $qosUp -IPSrcPrefixMatchCondition '{targetIp}/32' -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $qosDown -IPDstPrefixMatchCondition '{targetIp}/32' -NetworkProfile All -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $qosUp -IPSrcPrefixMatchCondition '{targetIp}/32' -NetworkProfile All -ThrottleRateActionBitsPerSecond {explicitBitsPerSec} {prioTagsArgs} -Precedence 245 -Confirm:$false -ErrorAction Stop | Out-Null
         $d = Get-NetQosPolicy -Name $qosDown -ErrorAction Stop
         $u = Get-NetQosPolicy -Name $qosUp -ErrorAction Stop
-        Write-Output ('OK_QOS:' + $d.ThrottleRateAction + ':' + $u.ThrottleRateAction)
+        Write-Output ('OK_QOS:' + $d.ThrottleRateAction + ':' + $u.ThrottleRateAction + ':' + $pacerCount)
     }} elseif ({(hasCustomPrio ? 1 : 0)} -eq 1) {{
-        New-NetQosPolicy -Name $prioDown -IPDstPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {downRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
-        New-NetQosPolicy -Name $prioUp -IPSrcPrefixMatchCondition '{targetIp}/32' -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {upRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $prioDown -IPDstPrefixMatchCondition '{targetIp}/32' -NetworkProfile All -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {downRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
+        New-NetQosPolicy -Name $prioUp -IPSrcPrefixMatchCondition '{targetIp}/32' -NetworkProfile All -PriorityValue8021Action {dot1p} -DSCPAction {dscp} {upRateArg} -Precedence {prioPrecedence} -Confirm:$false -ErrorAction Stop | Out-Null
         $d = Get-NetQosPolicy -Name $prioDown -ErrorAction Stop
         $u = Get-NetQosPolicy -Name $prioUp -ErrorAction Stop
         Write-Output ('OK_PRIO:' + $d.PriorityValue8021Action + ':' + $d.Precedence + ':' + $u.PriorityValue8021Action + ':' + $u.Precedence)
@@ -1985,6 +2081,11 @@ try {{
     Write-Output ('FAIL:' + $_.Exception.Message)
 }}
 ";
+        }
+
+        private static (bool ok, string result) ApplyCombinedClientNetQos(string cleanMac, string targetIp, ulong explicitBitsPerSec, int clampedPriority)
+        {
+            string script = BuildNetQosPolicyScript(cleanMac, targetIp, explicitBitsPerSec, clampedPriority);
             string output = RunPowerShell(script, 15000).Trim();
             return (!output.StartsWith("FAIL:", StringComparison.Ordinal) && !string.IsNullOrEmpty(output), output);
         }
@@ -2073,14 +2174,17 @@ try {{
                         if (output.StartsWith("OK_QOS:", StringComparison.Ordinal))
                         {
                             var rates = output.Substring(7).Split(':');
-                            if (rates.Length == 2 &&
+                            if (rates.Length >= 2 &&
                                 ulong.TryParse(rates[0], out ulong downRate) &&
                                 ulong.TryParse(rates[1], out ulong upRate) &&
                                 downRate == bitsPerSec && upRate == bitsPerSec)
                             {
-                                _appliedQosLimits[cleanMac] = (targetIp, limitChoice);
-                                string prioSuffix = currentPriority != 5 ? $" (with Priority {currentPriority} tags preserved)" : "";
-                                return (true, $"⚡ QoS verified: device capped at {limitChoice} for download and upload (NetQoS precedence 245){prioSuffix}.");
+                                bool pacerActive = rates.Length >= 3 && int.TryParse(rates[2], out int pc) && pc > 0;
+                                string editionId = GetWindowsEditionId();
+                                bool enforced = !IsWindowsHomeEdition(editionId) && pacerActive;
+                                if (enforced)
+                                    _appliedQosLimits[cleanMac] = (targetIp, limitChoice);
+                                return (enforced, FormatQosVerificationMessage(limitChoice, currentPriority, editionId, pacerActive));
                             }
                             return (false, $"QoS policy was created but Windows reported different rates ({output}).");
                         }

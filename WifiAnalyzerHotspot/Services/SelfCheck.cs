@@ -392,7 +392,69 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.11.3", $"Version string must be v1.11.3 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.12.0", $"Version string must be v1.12.0 but was {ViewModels.MainViewModel.AppVersionString}");
+            }, failures);
+
+            Check("Per-IP Hotspot traffic parser, adapter direction & NetQoS verification", () =>
+            {
+                Expect(HotspotTrafficMonitor.TryParseCidr("192.168.137.0/24", out uint net, out uint mask), "Failed CIDR parse");
+                Expect(HotspotTrafficMonitor.TryParseIpv4Uint("192.168.137.1", out uint gw), "Failed GW parse");
+                Expect(HotspotTrafficMonitor.TryParseIpv4Uint("192.168.137.45", out uint phoneIp), "Failed phone IP parse");
+                Expect(HotspotTrafficMonitor.TryParseIpv4Uint("1.1.1.1", out uint internetIp), "Failed external IP parse");
+
+                // Synthetic 20-byte IPv4 header: Internet -> Client (.45) Download = 1400 bytes
+                byte[] dl = new byte[20];
+                dl[0] = 0x45;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(dl.AsSpan(2, 2), 1400);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(dl.AsSpan(12, 4), internetIp);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(dl.AsSpan(16, 4), phoneIp);
+                Expect(HotspotTrafficMonitor.TryParseClientPacket(dl, net, mask, gw, out uint dlClient, out bool isDl, out int dlLen) &&
+                       dlClient == phoneIp && isDl && dlLen == 1400,
+                    "Download IPv4 packet must resolve DstIP as Download");
+
+                // Synthetic 20-byte IPv4 header: Client (.45) -> Internet Upload = 512 bytes
+                byte[] ul = new byte[20];
+                ul[0] = 0x45;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(ul.AsSpan(2, 2), 512);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(ul.AsSpan(12, 4), phoneIp);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(ul.AsSpan(16, 4), internetIp);
+                Expect(HotspotTrafficMonitor.TryParseClientPacket(ul, net, mask, gw, out uint ulClient, out bool isUl, out int ulLen) &&
+                       ulClient == phoneIp && !isUl && ulLen == 512,
+                    "Upload IPv4 packet must resolve SrcIP as Upload");
+
+                // Gateway -> Broadcast must be ignored
+                HotspotTrafficMonitor.TryParseIpv4Uint("192.168.137.255", out uint bcast);
+                byte[] bc = new byte[20];
+                bc[0] = 0x45;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(bc.AsSpan(2, 2), 300);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bc.AsSpan(12, 4), gw);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bc.AsSpan(16, 4), bcast);
+                Expect(!HotspotTrafficMonitor.TryParseClientPacket(bc, net, mask, gw, out _, out _, out _),
+                    "Broadcast packets must not be billed as client usage");
+
+                var (fbDown, fbUp) = HotspotService.ComputeFallbackClientBytes(hostSentDelta: 2000, hostReceivedDelta: 400, activeClients: 2);
+                Expect(fbDown == 1000 && fbUp == 200, $"Fallback direction mismatch: down={fbDown}, up={fbUp}");
+
+                string qosScript = HotspotService.BuildNetQosPolicyScript("AABBCCDDEEFF", "192.168.137.50", 5_000_000, 3);
+                Expect(qosScript.Contains("IPDstPrefixMatchCondition -eq '192.168.137.50/32'") &&
+                       qosScript.Contains("IPSrcPrefixMatchCondition -eq '192.168.137.50/32'") &&
+                       qosScript.Contains("-NetworkProfile All") &&
+                       qosScript.Contains("$pacerCount"),
+                    "NetQoS script must use MatchCondition cleanup filters, NetworkProfile All, and ms_pacer check");
+
+                Expect(HotspotService.IsWindowsHomeEdition("Core") && !HotspotService.IsWindowsHomeEdition("Professional"),
+                    "Windows Home SKU detection mismatch");
+                Expect(HotspotService.FormatQosVerificationMessage("5 Mbps", 5, "Core", true).Contains("Windows Home"),
+                    "Home SKU message must warn that NetQoS caps are ignored");
+                Expect(HotspotService.FormatQosVerificationMessage("5 Mbps", 5, "Professional", false).Contains("ms_pacer"),
+                    "Disabled pacer message must warn user");
+                Expect(HotspotService.FormatQosVerificationMessage("5 Mbps", 5, "Professional", true).Contains("Host→Client"),
+                    "Pro + pacer message must confirm egress download enforcement");
+
+                ConnectionStabilizerService.ApplyStartupBootGraceIfNeeded();
+                ConnectionStabilizerService.NotifySystemResume(15);
+                Expect(ConnectionStabilizerService.IsWakeOrSuspendPaused, "Wake grace flag must activate after NotifySystemResume");
+                _ = ConnectionStabilizerService.IsWifiNegotiatingDhcp(null);
             }, failures);
 
             Check("Manifest, XAML, and installer alignment", () =>
@@ -472,11 +534,11 @@ namespace WifiAnalyzerHotspot.Services
                 {
                     var vm = new ViewModels.MainViewModel
                     {
-                        LatestAvailableVersion = "v1.11.3",
+                        LatestAvailableVersion = "v1.12.0",
                         IsUpdateAvailable = true
                     };
                     Expect(vm.UpdateInstallButtonText == "Update Now", "Unstaged update button must say Update Now");
-                    vm.SetStagedUpdateForTesting(tmpStage, "v1.11.3");
+                    vm.SetStagedUpdateForTesting(tmpStage, "v1.12.0");
                     Expect(vm.IsUpdateStagedReady && vm.UpdateInstallButtonText == "Restart & Install", "Verified staged binary must switch button to Restart & Install");
                 }
                 finally

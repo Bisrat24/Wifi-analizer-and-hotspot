@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.12.0] - 2026-12-06
+
+### Added
+- **Real Per-Client Hotspot Traffic Monitoring (`HotspotTrafficMonitor.cs`, `HotspotService.cs`):**
+  - Added an in-process elevated IPv4 raw socket packet tap (`SIO_RCVALL` bound to `ActiveHotspotGatewayIp`) parsing per-IPv4 download (`DstIP`) and upload (`SrcIP`) byte counters so each Hotspot device displays its genuine real-time `↓` / `↑` speed and cumulative session usage instead of even-split estimates.
+  - Added explicit `~est.` labeling when falling back before the first captured packet, live throughput reporting in the `SPEED` column (`TotalRate` when transferring, `Idle • <rtt> ms` when quiet), and sustained-rate QoS bypass detection (`⚠ Above QoS Cap (OS bypassed)`).
+- **Post-Restart Boot Grace, DHCP Wait & Wake Re-Attach (`ConnectionStabilizerService.cs`, `MainViewModel.cs`):**
+  - Added `ApplyStartupBootGraceIfNeeded` (`Environment.TickCount64 < 120s`) and `IsWifiNegotiatingDhcp` gating (`169.254.x.x` APIPA / pending gateway deferral) so fresh OS restarts and post-sleep handshakes are never interrupted mid-DHCP by false drop recoveries.
+  - Added a single-shot post-wake re-attach check for `SecureConnect` when Windows drops association after sleep and leaves the radio on.
+
+### Fixed
+- **Hotspot Byte Directionality & NetQoS Diagnostics (`HotspotService.cs`):**
+  - Fixed inverted SoftAP fallback byte counters (`BytesSent` = Host → Client Download `↓`, `BytesReceived` = Client → Host Upload `↑`).
+  - Fixed `ApplyCombinedClientNetQos` cleanup filter (`IPDstPrefixMatchCondition` / `IPSrcPrefixMatchCondition` matching `{ip}/32` with `-NetworkProfile All`), checked `ms_pacer` binding and Windows Edition (`IsWindowsHomeEdition`) before claiming verification, and prevented caching un-enforced Home/disabled-pacer caps.
+  - Expanded `Services/SelfCheck.cs` with assertions for `HotspotTrafficMonitor`, fallback directionality, NetQoS script generation & SKU diagnostics, and `v1.12.0` alignment.
+
+---
+
 ## [v1.11.3] - 2026-12-03
 
 ### Changed

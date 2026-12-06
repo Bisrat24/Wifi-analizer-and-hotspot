@@ -90,7 +90,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.11.3";
+        public const string AppVersionString = "v1.12.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -2226,6 +2226,8 @@ namespace WifiAnalyzerHotspot.ViewModels
                 }
             });
 
+            ConnectionStabilizerService.ApplyStartupBootGraceIfNeeded();
+
             // Windows Startup Automation: Auto-start Hotspot / Stabilizer if configured
             if (_settings.AutoStartHotspotOnLaunch)
             {
@@ -2282,6 +2284,33 @@ namespace WifiAnalyzerHotspot.ViewModels
                             if (_isDisposed) return;
                             await PerformScanAsync();
                             await RefreshSecureConnectProfilesAsync();
+
+                            // Single-shot post-wake re-attach if Windows did not restore saved Wi-Fi association automatically.
+                            if (SecureConnect.IsMasterEnabled &&
+                                !ConnectionStabilizerService.UserDisconnectedWifi &&
+                                !SecureConnect.IsConnecting &&
+                                !SecureConnect.IsRadioOff)
+                            {
+                                string? adapter = ResolveSecureConnectWifiAdapter();
+                                var (connNow, _) = NativeWlanService.GetCurrentConnection(adapter);
+                                if (!connNow)
+                                {
+                                    await Task.Delay(4000);
+                                    if (_isDisposed || ConnectionStabilizerService.UserDisconnectedWifi || SecureConnect.IsConnecting) return;
+                                    var (connAfter, _) = NativeWlanService.GetCurrentConnection(adapter);
+                                    if (!connAfter)
+                                    {
+                                        await PerformScanAsync();
+                                        await RefreshSecureConnectProfilesAsync();
+                                        var candidate = SecureConnect.SavedProfiles.FirstOrDefault(p => p.IsAvailable);
+                                        if (candidate != null)
+                                        {
+                                            SecureConnect.StatusMessage = $"Reconnecting '{candidate.Name}' after system wake...";
+                                            await ConnectToSavedProfileAsync(candidate.Name, allowKeyRecoveryPrompt: false);
+                                        }
+                                    }
+                                }
+                            }
                         });
                     });
                 }

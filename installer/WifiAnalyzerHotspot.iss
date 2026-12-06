@@ -1,4 +1,4 @@
-#define AppVersion "1.11.3"
+#define AppVersion "1.12.0"
 #define AppName "WiFi Analyzer & Hotspot Pro"
 #define ExeName "WifiAnalyzerHotspot.exe"
 
