@@ -79,6 +79,7 @@ namespace WifiAnalyzerHotspot.Services
 
         public event Action? OnOpenRequested;
         public event Action? OnSecureConnectRequested;
+        public event Action? OnNetworkInfoRequested;
         public event Action? OnToggleHotspotRequested;
         public event Action? OnCheckForUpdatesRequested;
         public event Action? OnExitRequested;
@@ -264,6 +265,15 @@ namespace WifiAnalyzerHotspot.Services
             };
             secureItem.Click += (s, e) => OnSecureConnectRequested?.Invoke();
             _trayMenu.Items.Add(secureItem);
+
+            var netInfoItem = new MenuItem
+            {
+                Header = "🌐 Network Info (Public IP & Link Speed)",
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x00, 0xE5, 0xFF))
+            };
+            netInfoItem.Click += (s, e) => OnNetworkInfoRequested?.Invoke();
+            _trayMenu.Items.Add(netInfoItem);
 
             _hotspotItem = new MenuItem
             {

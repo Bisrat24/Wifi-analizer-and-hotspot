@@ -79,6 +79,13 @@ namespace WifiAnalyzerHotspot
                         vm.OpenSecureConnectMiniWindow();
                     }
                 };
+                _trayManager.OnNetworkInfoRequested += () =>
+                {
+                    if (DataContext is ViewModels.MainViewModel vm)
+                    {
+                        vm.OpenNetworkInfoWindow();
+                    }
+                };
                 _trayManager.OnToggleHotspotRequested += () =>
                 {
                     if (DataContext is ViewModels.MainViewModel vm)
@@ -127,6 +134,11 @@ namespace WifiAnalyzerHotspot
                                 _trayManager?.UpdateStatus(loadedVm.Hotspot.IsRunning, loadedVm.Hotspot.ClientCount));
                         }
                     };
+                }
+
+                if (DataContext is ViewModels.MainViewModel autoInfoVm)
+                {
+                    autoInfoVm.OpenNetworkInfoWindow();
                 }
 
                 if (App.IsStartMinimized)

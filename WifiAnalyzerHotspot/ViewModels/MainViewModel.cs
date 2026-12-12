@@ -90,7 +90,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.12.0";
+        public const string AppVersionString = "v1.13.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -748,6 +748,7 @@ namespace WifiAnalyzerHotspot.ViewModels
 
         public SecureConnectModel SecureConnect { get; } = new();
         private SecureConnectWindow? _miniWindow;
+        private NetworkInfoWindow? _networkInfoWindow;
 
         public AppSettingsModel Settings
         {
@@ -825,6 +826,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ICommand ForgetProfileCommand { get; }
         public ICommand RefreshSecureConnectNetworksCommand { get; }
         public ICommand OpenSecureConnectMiniWindowCommand { get; }
+        public ICommand OpenNetworkInfoWindowCommand { get; }
         public ICommand ToggleTopmostMiniWindowCommand { get; }
         public ICommand ExportNetworksCsvCommand { get; }
         public ICommand ToggleHotspotQrCodeCommand { get; }
@@ -2178,6 +2180,7 @@ namespace WifiAnalyzerHotspot.ViewModels
             RefreshSecureConnectNetworksCommand = new RelayCommand(async () => await RefreshSecureConnectNetworksAsync(forceNative: true));
 
             OpenSecureConnectMiniWindowCommand = new RelayCommand(OpenSecureConnectMiniWindow);
+            OpenNetworkInfoWindowCommand = new RelayCommand(OpenNetworkInfoWindow);
 
             ToggleTopmostMiniWindowCommand = new RelayCommand(() =>
             {
@@ -3939,6 +3942,21 @@ namespace WifiAnalyzerHotspot.ViewModels
             _ = RefreshSecureConnectNetworksAsync(forceNative: true);
         }
 
+        public void OpenNetworkInfoWindow()
+        {
+            Dispatch(() =>
+            {
+                if (_networkInfoWindow == null || !_networkInfoWindow.IsLoaded)
+                {
+                    _networkInfoWindow = new NetworkInfoWindow(this, _networkMonitorService);
+                    _networkInfoWindow.Closed += (s, e) => _networkInfoWindow = null;
+                }
+
+                _networkInfoWindow.Show();
+                _networkInfoWindow.Activate();
+            });
+        }
+
         private string? ResolveSecureConnectWifiAdapter()
         {
             if (!string.IsNullOrWhiteSpace(SecureConnect.SelectedAdapter) &&
@@ -4826,6 +4844,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         {
             _isDisposed = true;
             try { _miniWindow?.Close(); } catch { }
+            try { _networkInfoWindow?.AllowClose(); _networkInfoWindow?.Close(); } catch { }
             try { SecureConnectService.SetFullPowerMode(false); } catch { }
             _stabilizerService?.Dispose();
             if (_networkAddressChangedHandler != null)

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +13,11 @@ namespace WifiAnalyzerHotspot.Services
         private long _lastBytesReceived = -1;
         private long _lastBytesSent = -1;
         private DateTime _lastTime = DateTime.UtcNow;
+
+        // shortcut: one shared IPv4-only lookup cached 5 min; add api64.ipify.org if IPv6-only hosts matter
+        private static readonly HttpClient _publicIpHttp = new() { Timeout = TimeSpan.FromSeconds(6) };
+        private static string _cachedPublicIp = "";
+        private static DateTime _publicIpFetchedAt = DateTime.MinValue;
 
         public LiveTrafficPoint GetCurrentTraffic()
         {
@@ -77,6 +83,33 @@ namespace WifiAnalyzerHotspot.Services
                 UploadFormatted = FormatBytes(txBps),
                 Timestamp = DateTime.Now
             };
+        }
+
+        /// <summary>
+        /// Returns the public IPv4 address, cached for 5 minutes. Returns "" when offline.
+        /// </summary>
+        public async Task<string> GetPublicIpAsync(bool forceRefresh = false)
+        {
+            if (!forceRefresh && _cachedPublicIp.Length > 0 &&
+                DateTime.UtcNow - _publicIpFetchedAt < TimeSpan.FromMinutes(5))
+            {
+                return _cachedPublicIp;
+            }
+
+            try
+            {
+                string ip = (await _publicIpHttp.GetStringAsync("https://api.ipify.org")).Trim();
+                if (ip.Length is > 0 and <= 45) // longest possible IPv6 literal
+                {
+                    _cachedPublicIp = ip;
+                    _publicIpFetchedAt = DateTime.UtcNow;
+                }
+                return _cachedPublicIp;
+            }
+            catch
+            {
+                return _cachedPublicIp;
+            }
         }
 
         private static string FormatBytes(double bytesPerSec)

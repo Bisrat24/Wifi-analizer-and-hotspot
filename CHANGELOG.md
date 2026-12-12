@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.13.0] - 2026-12-12
+
+### Added
+- **Floating Network Info HUD (`NetworkInfoWindow.xaml`, `Services/NetworkMonitorService.cs`):**
+  - Added a compact always-on-top, draggable, borderless window showing the public IPv4 address (cached 5 min, manual refresh + copy, offline fallback) and the live negotiated link speed (1 Gbps / 100 Mbps / 10 Mbps, with active interface detail) sourced from the existing per-second stabilizer tick.
+  - Opened automatically at startup and on demand from the new main-window 🌐 header button or tray menu item; closing hides it (position kept for the session) and app exit closes it cleanly.
+
+---
+
 ## [v1.12.0] - 2026-12-06
 
 ### Added
