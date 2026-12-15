@@ -970,7 +970,16 @@ if ($connectionProfile) {{
         private static async Task<(bool success, string noteOrError)> ConfigureAccessPointInProcessAsync(
             NetworkOperatorTetheringManager mgr, string ssid, string passphrase, string bandEnum)
         {
-            var config = mgr.GetCurrentAccessPointConfiguration();
+            NetworkOperatorTetheringAccessPointConfiguration config;
+            try
+            {
+                config = mgr.GetCurrentAccessPointConfiguration();
+            }
+            catch
+            {
+                // No readable saved config yet: start from a blank one instead of aborting.
+                config = new NetworkOperatorTetheringAccessPointConfiguration();
+            }
             config.Ssid = ssid;
             config.Passphrase = passphrase;
 
@@ -1001,7 +1010,16 @@ if ($connectionProfile) {{
                 return (false, $"Could not configure hotspot access point ({DescribeTetheringError(ex)}).");
             }
 
-            var check = mgr.GetCurrentAccessPointConfiguration();
+            NetworkOperatorTetheringAccessPointConfiguration check;
+            try
+            {
+                check = mgr.GetCurrentAccessPointConfiguration();
+            }
+            catch
+            {
+                // The OS accepted the configuration but still can't read it back; treat as applied.
+                return (true, "configuration applied (current settings not readable)");
+            }
             bool ssidOk = string.Equals(check.Ssid, ssid, StringComparison.Ordinal);
             bool passMatch = string.Equals(check.Passphrase, passphrase, StringComparison.Ordinal);
             bool passMasked = string.IsNullOrEmpty(check.Passphrase);

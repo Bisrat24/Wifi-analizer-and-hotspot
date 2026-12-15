@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.14.0", $"Version string must be v1.14.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.14.1", $"Version string must be v1.14.1 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Per-IP Hotspot traffic parser, adapter direction & NetQoS verification", () =>

@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.14.1] - 2026-12-15
+
+### Fixed
+- **Hotspot start failed with `⚠ Could not configure hotspot access point (E_FAIL)` when Windows had no readable saved access-point config.** `ConfigureAccessPointInProcessAsync` now falls back to a fresh `NetworkOperatorTetheringAccessPointConfiguration` instead of aborting, and the post-apply readback tolerates an unreadable config. The saved SSID/password/band are written and the hotspot starts normally. Verified end-to-end through `HotspotService` (configure → start → On → stop → Off).
+
+---
+
 ## [v1.14.0] - 2026-12-15
 
 ### Added

@@ -897,7 +897,11 @@ namespace WifiAnalyzerHotspot.Services
                     _lastObservedSpeedByAdapter[primary.Name] = speedBps;
 
                     string ifType = isEth ? "Ethernet" : "Wi-Fi";
-                    string netName = isEth ? primary.Name : (string.IsNullOrWhiteSpace(model.TargetSsid) ? primary.Name : model.TargetSsid);
+                    // Show the SSID the adapter is actually connected to; TargetSsid is the
+                    // stabilizer's watched network and goes stale when the link changes.
+                    string netName = isEth
+                        ? primary.Name
+                        : (GetLiveWifiSsid() ?? (string.IsNullOrWhiteSpace(model.TargetSsid) ? primary.Name : model.TargetSsid));
                     string detail = speedBps <= 0 
                         ? $"(No active link on {primary.Name})" 
                         : (isEth ? $"(Ethernet: {primary.Name})" : $"(Wi-Fi: {netName})");
@@ -991,6 +995,17 @@ namespace WifiAnalyzerHotspot.Services
                 catch { }
             }
             return results.Count > 0 ? results.Min() : -1;
+        }
+
+        private static string? GetLiveWifiSsid()
+        {
+            try
+            {
+                var (connected, ssid) = NativeWlanService.GetCurrentConnection();
+                if (connected && !string.IsNullOrWhiteSpace(ssid)) return ssid.Trim();
+            }
+            catch { }
+            return null;
         }
 
         private static (string name, bool isEthernet) GetActiveLinkAdapterInfo(string target)
