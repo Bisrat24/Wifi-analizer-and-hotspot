@@ -18,6 +18,11 @@ namespace WifiAnalyzerHotspot.Services
 
         public static bool IsPriorityEngaged => _isPriorityEngaged;
         public static bool PreserveGigabitLinkSpeed { get; set; } = false;
+        /// <summary>
+        /// Master switch. When off, this app creates no shaping/tagging policies at all
+        /// (per-client caps, transit/browser tagging, anti-bufferbloat). Blocks/pauses are unaffected.
+        /// </summary>
+        public static bool EnableQos { get; set; } = true;
         public static bool EnableAntiBufferbloat { get; set; } = false;
         public static string BufferbloatTarget { get; set; } = "Hotspot Only";
         public static long BufferbloatDownThrottleRateBits { get; set; } = 0;
@@ -91,7 +96,7 @@ namespace WifiAnalyzerHotspot.Services
                         long downThrottle = (EnableAntiBufferbloat && BufferbloatDownThrottleRateBits > 0) ? BufferbloatDownThrottleRateBits : 0;
                         long upThrottle = (EnableAntiBufferbloat && BufferbloatUpThrottleRateBits > 0) ? BufferbloatUpThrottleRateBits : 0;
                         string subnet = string.IsNullOrWhiteSpace(hotspotSubnetCidr) ? "192.168.137.0/24" : hotspotSubnetCidr.Trim();
-                        string script = EngageScript
+                        string script = BuildEngageScript(EnableQos)
                             .Replace("__ALLOW_REBIND__", allowPacerRebind ? "$true" : "$false")
                             .Replace("__CHECK_PRIO_VLAN__", checkPrioVlan ? "$true" : "$false")
                             .Replace("__BUFFERBLOAT_DOWN_THROTTLE__", downThrottle > 0 ? downThrottle.ToString() : "0")
@@ -219,10 +224,14 @@ namespace WifiAnalyzerHotspot.Services
             }
         }
 
+        internal static string BuildEngageScript(bool qosEnabled) =>
+            EngageScript.Replace("__QOS_ENABLED__", qosEnabled ? "$true" : "$false");
+
         private const string EngageScript = @"
 $ErrorActionPreference = 'SilentlyContinue'
 $allowRebind = __ALLOW_REBIND__
 $checkPriorityVlan = __CHECK_PRIO_VLAN__
+$qosEnabled = __QOS_ENABLED__
 $results = New-Object System.Collections.ArrayList
 function Add-Result([string]$v) { [void]$results.Add($v) }
 
@@ -298,6 +307,15 @@ if ($checkPriorityVlan) {
 
 # D. Anti-Bufferbloat Queue Clamping & Hotspot Transit Prioritization
 #    Client priorities (130-240), bandwidth caps (245) and blocks (255) still take precedence.
+if (-not $qosEnabled) {
+    # QoS master switch OFF: drop every shaping/tagging policy this app creates.
+    # Device block/pause policies are access control, not QoS, and must survive.
+    $qosOnly = @(Get-NetQosPolicy -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -like 'Hotspot_QoS_*' -or $_.Name -like 'Hotspot_Prio_*' -or $_.Name -like 'Hotspot_Transit_*' -or
+        $_.Name -like 'Hotspot_Browser_*' -or $_.Name -like 'Hotspot_PC_Bufferbloat_*' -or $_.Name -eq 'Hotspot_Gaming_FastPath' })
+    foreach ($q in $qosOnly) { Remove-NetQosPolicy -Name $q.Name -Confirm:$false -ErrorAction SilentlyContinue | Out-Null }
+    Add-Result 'QOS_OFF'
+} else {
 $bufferbloatDownThrottle = __BUFFERBLOAT_DOWN_THROTTLE__
 $bufferbloatUpThrottle = __BUFFERBLOAT_UP_THROTTLE__
 $bufferbloatTarget = '__BUFFERBLOAT_TARGET__'
@@ -384,6 +402,7 @@ foreach ($b in $browsers) {
     }
 }
 
+}
 foreach ($r in $results) { Write-Output $r }
 Write-Output 'DONE'
 ";

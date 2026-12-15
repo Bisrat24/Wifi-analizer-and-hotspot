@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.14.0] - 2026-12-15
+
+### Added
+- **Hotspot Capacity beyond 8 Devices (`HotspotService.ApplyWifiMaxPeers`):**
+  - Added a **Max Connected Devices** setting (8 / 16 / 24 / 32) that writes the `icssvc` `WifiMaxPeers` DWORD to lift Windows' hard 8-client Mobile Hotspot cap, clamped to 8–128. `icssvc` is restarted only when tethering is not live; a change requested during an active hotspot applies on the next start. Windows ignores the value for cellular (SIM) sharing.
+- **Master QoS Switch (`HotspotPriorityService.EnableQos`, `Hotspot.IsHotspotQosEnabled`):**
+  - Added a **QoS Traffic Shaping** on/off switch. OFF removes every app-created shaping/tagging policy (`Hotspot_QoS_*`, `Hotspot_Prio_*`, `Hotspot_Transit_*`, `Hotspot_Browser_*`, `Hotspot_PC_Bufferbloat_*`), skips per-client caps/priorities and anti-bufferbloat, and leaves `Hotspot_Block_*` (block/pause) untouched. Per-client QoS and priority controls are disabled while OFF.
+
+### Changed
+- Bumped to v1.14.0 across csproj, manifest, installer, XAML fallbacks and `SelfCheck`.
+
+---
+
 ## [v1.13.0] - 2026-12-12
 
 ### Added

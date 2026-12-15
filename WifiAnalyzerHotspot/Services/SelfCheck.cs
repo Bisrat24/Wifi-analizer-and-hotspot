@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.13.0", $"Version string must be v1.13.0 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.14.0", $"Version string must be v1.14.0 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Per-IP Hotspot traffic parser, adapter direction & NetQoS verification", () =>
@@ -455,6 +455,24 @@ namespace WifiAnalyzerHotspot.Services
                 ConnectionStabilizerService.NotifySystemResume(15);
                 Expect(ConnectionStabilizerService.IsWakeOrSuspendPaused, "Wake grace flag must activate after NotifySystemResume");
                 _ = ConnectionStabilizerService.IsWifiNegotiatingDhcp(null);
+            }, failures);
+
+            Check("QoS master switch & hotspot device limit", () =>
+            {
+                Expect(HotspotPriorityService.EnableQos, "QoS master switch must default to ON");
+                string qosOn = HotspotPriorityService.BuildEngageScript(true);
+                string qosOff = HotspotPriorityService.BuildEngageScript(false);
+                Expect(qosOn.Contains("$qosEnabled = $true") && qosOff.Contains("$qosEnabled = $false"),
+                    "Engage script must bind the QoS master switch");
+                Expect(qosOff.Contains("Hotspot_QoS_*") && qosOff.Contains("Hotspot_Transit_*") &&
+                       qosOff.Contains("Hotspot_Browser_*") && qosOff.Contains("Hotspot_PC_Bufferbloat_*"),
+                    "QoS OFF must remove every shaping/tagging policy");
+                Expect(!qosOff.Contains("Hotspot_Block_"),
+                    "QoS OFF must never remove block/pause policies");
+                Expect(HotspotService.ClampMaxHotspotClients(4) == 8 &&
+                       HotspotService.ClampMaxHotspotClients(32) == 32 &&
+                       HotspotService.ClampMaxHotspotClients(500) == 128,
+                    "WifiMaxPeers clamp must stay within 8..128");
             }, failures);
 
             Check("Manifest, XAML, and installer alignment", () =>

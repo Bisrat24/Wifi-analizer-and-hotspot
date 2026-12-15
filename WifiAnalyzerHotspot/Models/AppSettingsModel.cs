@@ -554,6 +554,20 @@ namespace WifiAnalyzerHotspot.Models
             set { _enableAntiBufferbloat = value; OnPropertyChanged(); }
         }
 
+        private bool _enableHotspotQos = true;
+        public bool EnableHotspotQos
+        {
+            get => _enableHotspotQos;
+            set { _enableHotspotQos = value; OnPropertyChanged(); }
+        }
+
+        private int _maxHotspotClients = 8;
+        public int MaxHotspotClients
+        {
+            get => _maxHotspotClients;
+            set { _maxHotspotClients = value; OnPropertyChanged(); }
+        }
+
         private string _bufferbloatTarget = "Hotspot Only";
         public string BufferbloatTarget
         {

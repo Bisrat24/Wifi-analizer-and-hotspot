@@ -6,7 +6,7 @@
         xmlns:vm="clr-namespace:WifiAnalyzerHotspot.ViewModels"
         xmlns:controls="clr-namespace:WifiAnalyzerHotspot.Controls"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.13.0)'}"
+        Title="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.14.0)'}"
         Icon="pack://application:,,,/WifiAnalyzerHotspot;component/app.ico"
         Height="720" Width="1180"
         MinHeight="480" MinWidth="720"
@@ -177,7 +177,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,1,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="&amp; HOTSPOT" FontSize="9" FontWeight="Bold" Foreground="#00E5FF"/>
                                     <Border Background="#1C2338" CornerRadius="3" Padding="4,1" Margin="5,0,0,0">
-                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.13.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock Text="{Binding AppVersion, FallbackValue='v1.14.0'}" FontSize="8" FontWeight="SemiBold" Foreground="#94A3B8"/>
                                     </Border>
                                     <Button Command="{Binding OpenUpdatesSettingsCommand}"
                                             Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolVisConv}}"
@@ -202,7 +202,7 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVisConv}}">
                         <Border Width="32" Height="32" CornerRadius="8" Background="#1E2742" Margin="0,0,0,6" ClipToBounds="True"
-                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.13.0)'}">
+                                ToolTip="{Binding WindowTitle, FallbackValue='WiFi Analyzer &amp; Hotspot Pro (v1.14.0)'}">
                             <Image Source="pack://application:,,,/WifiAnalyzerHotspot;component/app.png" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <Button Command="{Binding ToggleSidebarCommand}"
@@ -1734,6 +1734,7 @@
                                                           SelectedValue="{Binding Priority, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                           SelectedValuePath="Value"
                                                           DisplayMemberPath="DisplayText"
+                                                          IsEnabled="{Binding DataContext.Hotspot.IsHotspotQosEnabled, RelativeSource={RelativeSource AncestorType=Window}}"
                                                           Background="#161B29" Foreground="#F8FAFC" FontSize="11" Padding="4,1" Height="24"
                                                           VerticalAlignment="Center"
                                                           ToolTip="{Binding PriorityDescription}"/>
@@ -1745,6 +1746,7 @@
                                             <DataTemplate>
                                                 <ComboBox ItemsSource="{Binding DataContext.QosLimitOptions, RelativeSource={RelativeSource AncestorType=Window}}"
                                                           SelectedItem="{Binding QosLimit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                          IsEnabled="{Binding DataContext.Hotspot.IsHotspotQosEnabled, RelativeSource={RelativeSource AncestorType=Window}}"
                                                           Background="#161B29" Foreground="#F8FAFC" FontSize="11" Padding="4,1" Height="24"
                                                           VerticalAlignment="Center" ToolTip="Enforce bandwidth throttling cap via Windows NetQoS"/>
                                             </DataTemplate>
@@ -1997,6 +1999,13 @@
                                         </ToolTip>
                                     </ComboBox.ToolTip>
                                 </ComboBox>
+
+                                <TextBlock Text="Max Connected Devices" FontSize="11" Foreground="#8FA0C2" Margin="0,0,0,3"/>
+                                <ComboBox ItemsSource="{Binding MaxHotspotClientOptions}"
+                                          SelectedItem="{Binding Hotspot.MaxHotspotClients}"
+                                          Background="#181C2B" Foreground="#F8FAFC" FontSize="12" Padding="8,6" Margin="0,0,0,4"
+                                          ToolTip="Windows Mobile Hotspot defaults to 8 devices. 16/24/32 writes the icssvc WifiMaxPeers value (max 128) and takes effect on the next hotspot start."/>
+                                <TextBlock Text="Windows caps the built-in hotspot at 8. Higher limits are applied via WifiMaxPeers on the next start (Wi-Fi/Ethernet uplink only)." FontSize="10" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,10"/>
 
                                 <!-- Settings In-Flyout Band Conflict Callout -->
                                 <Border Background="#2B1408" BorderBrush="#FF9100" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,10"
@@ -2306,8 +2315,24 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Anti-Bufferbloat Queue Clamping Card -->
+                            <!-- QoS Master Switch Card -->
                             <Border Background="#10192A" BorderBrush="#1C2E4A" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <CheckBox IsChecked="{Binding Hotspot.IsHotspotQosEnabled}" Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
+                                        <StackPanel Orientation="Vertical" Margin="4,0,0,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="&#x1F680;" FontFamily="Segoe UI Emoji" Margin="0,0,4,0" Foreground="#FFB300"/>
+                                                <TextBlock Text="QoS Traffic Shaping (Master Switch)" FontWeight="SemiBold" FontSize="12" Foreground="#FFB300"/>
+                                            </StackPanel>
+                                            <TextBlock Text="ON: per-client caps, priority tags and anti-bufferbloat. OFF: no throttling and no DSCP/802.1p tagging — use this if QoS limits hotspot speed, especially with many devices." FontSize="10" Foreground="#8FA0C2" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Anti-Bufferbloat Queue Clamping Card (requires the QoS master switch) -->
+                            <Border Background="#10192A" BorderBrush="#1C2E4A" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10"
+                                    IsEnabled="{Binding Hotspot.IsHotspotQosEnabled}">
                                 <StackPanel>
                                     <CheckBox IsChecked="{Binding Hotspot.IsAntiBufferbloatEnabled}" Foreground="#E2E8F0" VerticalContentAlignment="Center" Cursor="Hand">
                                         <StackPanel Orientation="Vertical" Margin="4,0,0,0">

@@ -866,6 +866,9 @@ if ($connectionProfile) {{
                 }
             }
             catch { }
+
+            // Applied before tethering starts; a no-op while the hotspot is live.
+            ApplyWifiMaxPeers();
         }
 
         private static async Task EnsureSharedAccessRunningAsync(bool restart)
@@ -1370,6 +1373,68 @@ if ($connectionProfile) {{
         // In-memory cache of applied NetQoS policies to eliminate redundant PowerShell process spawns & disk thrashing on HDDs
         private static readonly ConcurrentDictionary<string, (string ip, int priority)> _appliedPriorities = new(StringComparer.OrdinalIgnoreCase);
         private static readonly ConcurrentDictionary<string, (string ip, string limit)> _appliedQosLimits = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Desired Windows Mobile Hotspot peer limit (WifiMaxPeers). 8 = Windows default ceiling.</summary>
+        public static int MaxHotspotClients { get; set; } = 8;
+
+        internal static int ClampMaxHotspotClients(int value) => Math.Clamp(value, 8, 128);
+
+        /// <summary>
+        /// Raises Windows' 8-device Mobile Hotspot cap through the icssvc WifiMaxPeers value.
+        /// icssvc only re-reads it on service start, so a change requested while tethering is live
+        /// is left pending for the next hotspot start instead of dropping every connected client.
+        /// </summary>
+        public static void ApplyWifiMaxPeers()
+        {
+            try
+            {
+                int desired = ClampMaxHotspotClients(MaxHotspotClients);
+                using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Services\icssvc\Settings");
+                if (key == null) return;
+                int current = key.GetValue("WifiMaxPeers") is int v ? v : 8;
+                if (current == desired) return;
+
+                // Any profile yields the system-wide tethering manager state; scan them so a
+                // hotspot that is live without internet still counts as live.
+                bool live = false;
+                try
+                {
+                    var profiles = NetworkInformation.GetConnectionProfiles();
+                    foreach (var p in profiles)
+                    {
+                        try
+                        {
+                            var m = NetworkOperatorTetheringManager.CreateFromConnectionProfile(p);
+                            if (m.TetheringOperationalState == TetheringOperationalState.On ||
+                                m.TetheringOperationalState == TetheringOperationalState.InTransition)
+                            {
+                                live = true;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+
+                // Persist always: icssvc re-reads the value only on start.
+                key.SetValue("WifiMaxPeers", desired, Microsoft.Win32.RegistryValueKind.DWord);
+                if (live) return;
+
+                RunCommand("sc.exe", "stop icssvc");
+                System.Threading.Thread.Sleep(600);
+                RunCommand("sc.exe", "start icssvc");
+            }
+            catch { }
+        }
+
+        /// <summary>Drops cached policy state so a QoS re-enable re-applies saved caps/priorities.</summary>
+        internal static void ClearAppliedQosCache()
+        {
+            _appliedQosLimits.Clear();
+            _appliedPriorities.Clear();
+        }
+
         // Per-MAC synchronization to prevent duplicate-name race conditions between auto-apply on DHCP lease and user actions
         private static readonly ConcurrentDictionary<string, SemaphoreSlim> _macLocks = new(StringComparer.OrdinalIgnoreCase);
 
@@ -2111,6 +2176,9 @@ try {{
                 {
                     try
                     {
+                        if (!HotspotPriorityService.EnableQos)
+                            return (false, "QoS Traffic Shaping is OFF - enable it in Hotspot Settings to apply speed limits.");
+
                         if (!TryParseQosLimit(limitChoice, out ulong bitsPerSec))
                         {
                             return (false, $"Unrecognized bandwidth limit '{limitChoice}'.");
@@ -2229,6 +2297,9 @@ try {{
                 {
                     try
                     {
+                        if (!HotspotPriorityService.EnableQos)
+                            return (false, "QoS Traffic Shaping is OFF - enable it in Hotspot Settings to apply priority tags.");
+
                         int clamped = Math.Clamp(priority, 1, 7);
                         var (dot1p, dscp, precedence, levelName) = MapClientPriority(clamped);
 
@@ -2986,46 +3057,51 @@ Remove-NetQosPolicy -Name 'Hotspot_Pause_Out_{cleanMac}' -Confirm:$false -ErrorA
                         }
                     }
 
-                    // 3. Re-enforce QoS Limits for active clients (skip blocked or currently paused clients)
-                    foreach (var client in activeClients)
+                    if (HotspotPriorityService.EnableQos)
                     {
-                        string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
-                        if (IsClientBlocked(cleanMac) || IsClientPaused(cleanMac)) continue;
-
-                        string? limit = null;
-                        if (!string.IsNullOrEmpty(client.QosLimit) && client.QosLimit != "Unlimited")
+                        // 3. Re-enforce QoS Limits for active clients (skip blocked or currently paused clients)
+                        foreach (var client in activeClients)
                         {
-                            limit = client.QosLimit;
-                        }
-                        else if (qosLimits != null && qosLimits.TryGetValue(cleanMac, out var savedLimit) && savedLimit != "Unlimited")
-                        {
-                            limit = savedLimit;
-                        }
+                            string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
+                            if (IsClientBlocked(cleanMac) || IsClientPaused(cleanMac)) continue;
 
-                        if (!string.IsNullOrEmpty(limit))
-                        {
-                            var qos = await SetClientQosLimitAsync(client.MacAddress, client.IpAddress, limit);
-                            if (qos.success) qosApplied++; else qosFailed++;
-                        }
-                    }
+                            string? limit = null;
+                            if (!string.IsNullOrEmpty(client.QosLimit) && client.QosLimit != "Unlimited")
+                            {
+                                limit = client.QosLimit;
+                            }
+                            else if (qosLimits != null && qosLimits.TryGetValue(cleanMac, out var savedLimit) && savedLimit != "Unlimited")
+                            {
+                                limit = savedLimit;
+                            }
 
-                    // 4. Re-enforce Client Priorities for active clients (skip blocked or currently paused clients)
-                    foreach (var client in activeClients)
-                    {
-                        string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
-                        if (IsClientBlocked(cleanMac) || IsClientPaused(cleanMac)) continue;
-
-                        int prio = client.Priority > 0 ? client.Priority : 5;
-                        if (priorities != null && priorities.TryGetValue(cleanMac, out int savedPrio) && savedPrio > 0)
-                        {
-                            prio = savedPrio;
+                            if (!string.IsNullOrEmpty(limit))
+                            {
+                                var qos = await SetClientQosLimitAsync(client.MacAddress, client.IpAddress, limit);
+                                if (qos.success) qosApplied++; else qosFailed++;
+                            }
                         }
 
-                        var prioResult = await SetClientPriorityAsync(client.MacAddress, client.IpAddress, prio);
-                        if (prioResult.success) prioApplied++; else prioFailed++;
+                        // 4. Re-enforce Client Priorities for active clients (skip blocked or currently paused clients)
+                        foreach (var client in activeClients)
+                        {
+                            string cleanMac = HotspotModel.NormalizeMac(client.MacAddress);
+                            if (IsClientBlocked(cleanMac) || IsClientPaused(cleanMac)) continue;
+
+                            int prio = client.Priority > 0 ? client.Priority : 5;
+                            if (priorities != null && priorities.TryGetValue(cleanMac, out int savedPrio) && savedPrio > 0)
+                            {
+                                prio = savedPrio;
+                            }
+
+                            var prioResult = await SetClientPriorityAsync(client.MacAddress, client.IpAddress, prio);
+                            if (prioResult.success) prioApplied++; else prioFailed++;
+                        }
                     }
 
                     string summary = $"🛡️ Rules re-enforced: {blocksEnforced} block rule(s), {qosApplied} QoS limit(s) verified, {prioApplied} priority level(s) verified.";
+                    if (!HotspotPriorityService.EnableQos)
+                        summary += " QoS is OFF (transit runs unshaped and untagged).";
                     if (qosFailed + prioFailed > 0)
                         summary += $" ⚠️ {qosFailed + prioFailed} rule(s) could not be verified.";
                     if (!priorityResult.success)

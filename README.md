@@ -1,6 +1,18 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.13.0)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.14.0)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## ⚡ What's New in v1.14.0: Bigger Hotspots & Master QoS Switch
+
+- **Hotspot Beyond 8 Devices (`HotspotService.ApplyWifiMaxPeers`, `WifiMaxPeers`):**
+  - New **Max Connected Devices** selector (8 / 16 / 24 / 32) writes the Windows `icssvc` `WifiMaxPeers` value to lift the built-in 8-client Mobile Hotspot ceiling (clamped to 8–128).
+  - `icssvc` is restarted only when no tethering session is live, so turning the limit up never drops connected clients; a change requested while the hotspot runs applies on the next start.
+  - Honoured when sharing a Wi-Fi or Ethernet uplink; Windows ignores the value for cellular (SIM) sharing and stays at 8.
+- **Master QoS On/Off (`HotspotPriorityService.EnableQos`, `Hotspot.IsHotspotQosEnabled`):**
+  - New **QoS Traffic Shaping** switch. OFF deletes every app-created shaping/tagging policy (`Hotspot_QoS_*`, `Hotspot_Prio_*`, `Hotspot_Transit_*`, `Hotspot_Browser_*`, `Hotspot_PC_Bufferbloat_*`), skips per-client caps/priorities, and stops all DSCP/802.1p tagging for maximum throughput with many clients.
+  - `Hotspot_Block_*` (device block / pause) is access control and always stays active; per-client QoS and priority controls are disabled while the switch is off.
 
 ---
 
@@ -406,7 +418,7 @@ A native Windows desktop application with standalone executable (`.exe`) for ana
 ## 🚀 Quick Launch & Performance
 
 You can run the app immediately by double-clicking:
-- **`WifiAnalyzerHotspotSetup_1.13.0.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
+- **`WifiAnalyzerHotspotSetup_1.14.0.exe`** (one-click installer: Start Menu shortcut + Apps & Features entry, installed under `%LOCALAPPDATA%\Programs\WifiAnalyzerHotspot`)
 - **`WifiAnalyzerHotspot.exe`** (located right in the root directory: `c:\Users\Bisrat\Documents\APPS\Wifi analizer and hotspot\WifiAnalyzerHotspot.exe`)
 - Or **`Launch.bat`** (instant zero-delay launch with native ADS Mark-of-the-Web check)
 - Or build/publish anytime with **`publish.cmd`** (one-click single-file win-x64 ReadyToRun compilation to `dist\` with polled graceful shutdown and error-checked staging)
@@ -448,9 +460,9 @@ When transferring or downloading the `.exe` to another PC, Windows adds an NTFS 
 ## ✨ Key Features (v1.4.9)
 
 ### 🚀 Low-Latency, Gaming & Hotspot Performance Engine (v1.4.8)
-- **🛡️ Anti-Bufferbloat Dynamic Queue Clamping (Precedence 240 & Uplink Shaping)**:
+- **🛡️ Anti-Bufferbloat Dynamic Queue Clamping (Precedence 120 & Uplink Shaping)**:
   - Dynamically clamps bulk traffic to **90% of line speed** via Windows NetQoS kernel queues to defeat bufferbloat and maintain single-digit ping spikes under heavy uploads.
-  - **Precedence 240 NetQoS Priority**: `Hotspot_PC_Bufferbloat_Up` elevated to precedence 240, ensuring it outranks desktop browsers (64) and default transit (128) in Windows NetQoS scheduling (where 255 is highest), while respecting per-device QoS caps (245) and block blackholes (255).
+  - **Precedence 120 NetQoS Priority**: `Hotspot_PC_Bufferbloat_Up` sits at precedence 120: below default transit (128) so hotspot clients keep their share, above desktop browsers (122), while per-device QoS caps (245) and block blackholes (255) still win (255 is highest).
   - **Target Selection & Transit Inheritance**: Configure queue clamping for **Hotspot Only** (`Hotspot_Transit_Up` / `Hotspot_Transit_Down`) OR **Entire PC Uplink (All Adapters)** (`Hotspot_PC_Bufferbloat_Up`). When Entire PC Uplink is selected, transit policies also inherit the uplink clamp so hotspot clients cannot bypass the connection ceiling.
   - **Automatic Settings Migration**: Transparently migrates legacy persisted target `"Entire PC (Ethernet / Wi-Fi)"` to `"Entire PC Uplink (All Adapters)"` on load.
   - **Re-entrant QoS Coalescing & Status Preservation**: QoS engage requests are coalesced with zero lost-wakeups; any request arriving during an active run triggers a clean follow-up pass while preserving user-facing status messages (such as Highest Priority engagement). Shutdown safely awaits active runs before policy cleanup.

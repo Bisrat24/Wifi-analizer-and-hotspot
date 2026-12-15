@@ -569,6 +569,21 @@ namespace WifiAnalyzerHotspot.Models
             set { _isGamingTuningEnabled = value; OnPropertyChanged(); }
         }
 
+        // ── Hotspot Capacity & QoS Master Switch ──
+        private bool _isHotspotQosEnabled = true;
+        public bool IsHotspotQosEnabled
+        {
+            get => _isHotspotQosEnabled;
+            set { _isHotspotQosEnabled = value; OnPropertyChanged(); }
+        }
+
+        private int _maxHotspotClients = 8;
+        public int MaxHotspotClients
+        {
+            get => _maxHotspotClients;
+            set { _maxHotspotClients = value; OnPropertyChanged(); }
+        }
+
         // ── Anti-Bufferbloat Protection ──
         private bool _isAntiBufferbloatEnabled = false;
         public bool IsAntiBufferbloatEnabled

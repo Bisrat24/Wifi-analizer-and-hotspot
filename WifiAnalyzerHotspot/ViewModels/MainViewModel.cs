@@ -90,7 +90,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         private string _hotspotChannelChoice = "Auto (Recommended)";
         private string _bestChannelAdvice = "Channel 1 is recommended for Hotspot.";
 
-        public const string AppVersionString = "v1.13.0";
+        public const string AppVersionString = "v1.14.0";
         public string AppVersion => AppVersionString;
         public string WindowTitle => $"WiFi Analyzer & Hotspot Pro ({AppVersionString})";
 
@@ -298,6 +298,7 @@ namespace WifiAnalyzerHotspot.ViewModels
         public ObservableCollection<string> AvailableHotspotChannels { get; } = new();
         public ObservableCollection<RssiHistoryPoint> RssiHistory { get; } = new();
         public List<string> QosLimitOptions { get; } = new() { "Unlimited", "30 KB/s", "100 KB/s", "300 KB/s", "1 Mbps", "2 Mbps", "5 Mbps", "10 Mbps", "20 Mbps" };
+        public List<int> MaxHotspotClientOptions { get; } = new() { 8, 16, 24, 32 };
         public List<ClientPriorityOption> ClientPriorityOptions { get; } = new()
         {
             new ClientPriorityOption { Value = 1, DisplayText = "1 (Highest)", Description = "Priority 1 - Highest priority (Real-Time Voice / Low Latency)", BadgeColor = "#00E676" },
@@ -916,6 +917,10 @@ namespace WifiAnalyzerHotspot.ViewModels
             };
             Hotspot.IsGamingTuningEnabled = _settings.EnableTcpGamingTuning;
             Hotspot.IsAntiBufferbloatEnabled = _settings.EnableAntiBufferbloat;
+            Hotspot.IsHotspotQosEnabled = _settings.EnableHotspotQos;
+            HotspotPriorityService.EnableQos = Hotspot.IsHotspotQosEnabled;
+            Hotspot.MaxHotspotClients = HotspotService.ClampMaxHotspotClients(_settings.MaxHotspotClients > 0 ? _settings.MaxHotspotClients : 8);
+            HotspotService.MaxHotspotClients = Hotspot.MaxHotspotClients;
             if (!string.IsNullOrWhiteSpace(_settings.BufferbloatLineSpeed))
                 Hotspot.BufferbloatLineSpeed = _settings.BufferbloatLineSpeed;
             if (!string.IsNullOrWhiteSpace(_settings.BufferbloatTarget))
@@ -1142,6 +1147,29 @@ namespace WifiAnalyzerHotspot.ViewModels
                     {
                         TriggerPriorityEngage();
                     }
+                }
+                else if (e.PropertyName == nameof(Hotspot.IsHotspotQosEnabled))
+                {
+                    _settings.EnableHotspotQos = Hotspot.IsHotspotQosEnabled;
+                    _settingsService.SaveSettings(_settings);
+                    HotspotPriorityService.EnableQos = Hotspot.IsHotspotQosEnabled;
+                    HotspotService.ClearAppliedQosCache();
+                    TriggerPriorityEngage(Hotspot.IsHotspotQosEnabled
+                        ? "⚡ QoS enabled: caps, priority tags & anti-bufferbloat active."
+                        : "🚀 QoS disabled: no throttling and no DSCP/802.1p tagging (full-speed transit).");
+                    // The OFF pass deleted saved per-client caps/priorities; restore them on re-enable.
+                    if (Hotspot.IsHotspotQosEnabled && Hotspot.IsRunning)
+                        RefreshRulesCommand?.Execute(null);
+                }
+                else if (e.PropertyName == nameof(Hotspot.MaxHotspotClients))
+                {
+                    _settings.MaxHotspotClients = Hotspot.MaxHotspotClients;
+                    _settingsService.SaveSettings(_settings);
+                    HotspotService.MaxHotspotClients = Hotspot.MaxHotspotClients;
+                    HotspotService.ApplyWifiMaxPeers();
+                    Hotspot.StatusMessage = Hotspot.IsRunning
+                        ? $"👥 Device limit set to {Hotspot.MaxHotspotClients}. Windows applies it when the hotspot restarts."
+                        : $"👥 Device limit set to {Hotspot.MaxHotspotClients} devices.";
                 }
                 else if (e.PropertyName == nameof(Hotspot.IsZeroLatencyDnsEnabled))
                 {
@@ -3484,7 +3512,7 @@ namespace WifiAnalyzerHotspot.ViewModels
                             existing.OnPriorityChanged = c => SetClientPriorityCommand.Execute(c);
                         }
                         // Automatic Policy Activation upon DHCP Lease Acquisition or IP change
-                        if (ipChanged || acquiredNewIp)
+                        if (Hotspot.IsHotspotQosEnabled && (ipChanged || acquiredNewIp))
                         {
                             _ = Task.Run(async () =>
                             {
@@ -3889,6 +3917,10 @@ namespace WifiAnalyzerHotspot.ViewModels
                                     Hotspot.PriorityStatusText = res.success
                                         ? "⚡ Highest PC Priority: HIGH"
                                         : "⚠️ Priority applied with warnings";
+                                }
+                                else if (!HotspotPriorityService.EnableQos)
+                                {
+                                    Hotspot.StatusMessage = "🚀 QoS disabled (no throttling or traffic tagging)";
                                 }
                                 else if (!Hotspot.IsAntiBufferbloatEnabled)
                                 {
