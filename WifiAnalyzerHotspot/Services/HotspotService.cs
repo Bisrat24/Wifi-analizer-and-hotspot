@@ -928,7 +928,17 @@ if ($connectionProfile) {{
         private static async Task<(bool success, string message)> TryStartTetheringOnceAsync()
         {
             var profile = GetActiveConnectionProfile();
-            var mgr = profile != null ? NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile) : null;
+            if (profile == null) return (false, "No active network connection profile found.");
+            NetworkOperatorTetheringManager? mgr;
+            try
+            {
+                mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+            }
+            catch
+            {
+                // Windows rejects uplinks it cannot share (e.g. a USB phone's RNDIS connection).
+                return (false, $"Windows will not create a hotspot from the current uplink ('{profile.ProfileName}'). Connect Wi-Fi or Ethernet and retry.");
+            }
             if (mgr == null) return (false, "No active network connection profile found.");
             if (mgr.TetheringOperationalState == TetheringOperationalState.On) return (true, string.Empty);
 
@@ -1410,7 +1420,10 @@ if ($connectionProfile) {{
                 using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Services\icssvc\Settings");
                 if (key == null) return;
                 int current = key.GetValue("WifiMaxPeers") is int v ? v : 8;
-                if (current == desired) return;
+                // icssvc reads the limit once, at service start: a registry value that already
+                // matches can still be pending (effective value is what the running service uses).
+                int? effective = GetEffectiveMaxClients();
+                if (!PeerLimitIsPending(current, desired, effective)) return;
 
                 // Any profile yields the system-wide tethering manager state; scan them so a
                 // hotspot that is live without internet still counts as live.
@@ -1442,8 +1455,42 @@ if ($connectionProfile) {{
                 RunCommand("sc.exe", "stop icssvc");
                 System.Threading.Thread.Sleep(600);
                 RunCommand("sc.exe", "start icssvc");
+                for (int i = 0; i < 20 && !IsIcssvcRunning(); i++)
+                    System.Threading.Thread.Sleep(250);
             }
             catch { }
+        }
+
+        private static bool IsIcssvcRunning() =>
+            RunCommand("sc.exe", "query icssvc").Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// True when the requested peer limit is not what icssvc is actually enforcing.
+        /// A matching registry value alone is not enough: icssvc caches the value at start.
+        /// </summary>
+        internal static bool PeerLimitIsPending(int registryValue, int desired, int? effective) =>
+            registryValue != desired || (effective.HasValue && effective.Value != desired);
+
+        /// <summary>Peer limit the running icssvc currently enforces, or null if unreadable.</summary>
+        private static int? GetEffectiveMaxClients()
+        {
+            try
+            {
+                var profiles = new List<ConnectionProfile>();
+                if (GetActiveConnectionProfile() is { } active) profiles.Add(active);
+                profiles.AddRange(NetworkInformation.GetConnectionProfiles());
+                foreach (var p in profiles)
+                {
+                    try
+                    {
+                        var m = NetworkOperatorTetheringManager.CreateFromConnectionProfile(p);
+                        if (m != null) return (int)m.MaxClientCount;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return null;
         }
 
         /// <summary>Drops cached policy state so a QoS re-enable re-applies saved caps/priorities.</summary>

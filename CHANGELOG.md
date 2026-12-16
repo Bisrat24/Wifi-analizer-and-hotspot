@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.14.2] - 2026-12-16
+
+### Fixed
+- **The 16/24/32-device hotspot limit never took effect.** `icssvc` caches `WifiMaxPeers` at service start, but `ApplyWifiMaxPeers` skipped the restart whenever the registry already contained the requested value, so Windows kept enforcing the default 8 clients. The app now compares the registry value with the limit the running service actually enforces (`NetworkOperatorTetheringManager.MaxClientCount`) and restarts `icssvc` before tethering starts when they differ. Still deferred while a hotspot is live, so connected clients are not dropped.
+- **Clear error for unsupported uplinks.** When Windows cannot share the current connection (USB-tethered RNDIS phone returns `0x80070490`), the start message now says to connect Wi-Fi or Ethernet instead of showing a bare hazard and `Element not found.`
+
+---
+
 ## [v1.14.1] - 2026-12-15
 
 ### Fixed

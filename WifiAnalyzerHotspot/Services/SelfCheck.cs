@@ -392,7 +392,7 @@ namespace WifiAnalyzerHotspot.Services
 
             Check("App version code consistency", () =>
             {
-                Expect(ViewModels.MainViewModel.AppVersionString == "v1.14.1", $"Version string must be v1.14.1 but was {ViewModels.MainViewModel.AppVersionString}");
+                Expect(ViewModels.MainViewModel.AppVersionString == "v1.14.2", $"Version string must be v1.14.2 but was {ViewModels.MainViewModel.AppVersionString}");
             }, failures);
 
             Check("Per-IP Hotspot traffic parser, adapter direction & NetQoS verification", () =>
@@ -473,6 +473,12 @@ namespace WifiAnalyzerHotspot.Services
                        HotspotService.ClampMaxHotspotClients(32) == 32 &&
                        HotspotService.ClampMaxHotspotClients(500) == 128,
                     "WifiMaxPeers clamp must stay within 8..128");
+                Expect(HotspotService.PeerLimitIsPending(24, 24, 8),
+                    "A registry value icssvc has not re-read yet must count as pending");
+                Expect(!HotspotService.PeerLimitIsPending(24, 24, 24) &&
+                       HotspotService.PeerLimitIsPending(8, 24, 8) &&
+                       HotspotService.PeerLimitIsPending(8, 24, null),
+                    "Peer limit change detection must cover registry-only and effective-value cases");
             }, failures);
 
             Check("Manifest, XAML, and installer alignment", () =>

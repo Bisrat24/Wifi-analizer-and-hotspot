@@ -1,6 +1,16 @@
-# 📡 WiFi Analyzer & Hotspot Pro (v1.14.1)
+# 📡 WiFi Analyzer & Hotspot Pro (v1.14.2)
 
 A native Windows desktop application with standalone executable (`.exe`) for analyzing Wi-Fi channels, bandwidth, signal strength, internet connection speed, connection stabilization with active keep-alive / auto-reconnect (Ethernet & Wi-Fi), creating/managing a custom Wi-Fi Mobile Hotspot, **Secure Connect** — an AnyConnect-style fast Wi-Fi manager with persistent native profiles and radio controls — and built-in **GitHub Release Checking & Auto-Update** support.
+
+---
+
+## 🔧 What's New in v1.14.2: Hotspot Beyond 8 Devices Actually Applies
+
+- **The >8 device limit is now activated** (`HotspotService.ApplyWifiMaxPeers`, `PeerLimitIsPending`):
+  - `icssvc` reads `WifiMaxPeers` **once, at service start**, and caches it. The previous code skipped the restart whenever the registry already held the requested value, so the registry could say 24 while Windows still enforced 8 — the app showed `–`/8 clients and refused the 9th device.
+  - The app now compares the requested limit with the value the running service actually enforces (`NetworkOperatorTetheringManager.MaxClientCount`) and restarts `icssvc` before tethering starts whenever the two differ. Still skipped while a hotspot is live, so connected clients are never dropped.
+  - Reports a clear message instead of a hazard when Windows refuses the current uplink (for example a USB-tethered RNDIS phone, which `CreateFromConnectionProfile` rejects with `0x80070490`).
+  - Verified: stale registry (`16`) with desired `24` → registry written, `icssvc` bounced (~1.2 s), repeat call is a fast no-op. Self-check covers the decision logic.
 
 ---
 
